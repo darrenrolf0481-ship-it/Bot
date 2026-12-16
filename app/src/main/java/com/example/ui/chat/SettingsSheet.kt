@@ -75,6 +75,8 @@ private const val MAX_INSTRUCTIONS_CHARS = 600
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsBottomSheet(
+    local: Boolean,
+    agentPanel: @Composable () -> Unit,
     userEmail: String?,
     userDisplayName: String,
     profile: UserProfile?,
@@ -228,6 +230,8 @@ fun SettingsBottomSheet(
                     }
                 }
             }
+
+            agentPanel()
 
             // Chat Companion Avatar card
             Surface(
@@ -661,7 +665,7 @@ fun SettingsBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            OutlinedButton(
+            if (!local) OutlinedButton(
                 onClick = {
                     onResetProviderKeyTestState()
                     onResetNeuralMemoryHealthState()

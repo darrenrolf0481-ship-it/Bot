@@ -16,7 +16,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 private const val TAG = "AgentSkillPrefs"
-private const val MAX_CUSTOM_SKILLS = 24
+internal const val MAX_CUSTOM_SKILLS = 24
 
 data class AgentSkillState(
     val activeSkillIds: Set<String> = emptySet(),

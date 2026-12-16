@@ -23,6 +23,8 @@ import com.example.core.configureAppCheck
 import com.example.ui.chat.ChatWorkspaceRoute
 import com.example.ui.theme.GrokBotTheme
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
+import com.example.data.LocalChatStore
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
@@ -48,6 +50,20 @@ private fun GrokBotAppRoot() {
     val scope = rememberCoroutineScope()
     val themePreferences = remember(context) { ThemePreferences(context.applicationContext) }
     val themeMode by themePreferences.themeMode.collectAsStateWithLifecycle(initialValue = ThemeMode.DARK)
+    if (remember { FirebaseApp.getApps(context).none { it.name == FirebaseApp.DEFAULT_APP_NAME } }) {
+        GrokBotTheme(themeMode = themeMode) {
+            ChatWorkspaceRoute(
+                currentUserId = LocalChatStore.USER,
+                userDisplayName = "On this device",
+                userEmail = "Local history · Configure a router in Settings for AI replies",
+                currentThemeMode = themeMode,
+                onSelectTheme = { scope.launch { themePreferences.setThemeMode(it) } },
+                local = true,
+                onSignOut = {},
+            )
+        }
+        return
+    }
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }

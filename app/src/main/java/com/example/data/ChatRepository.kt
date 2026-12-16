@@ -41,7 +41,9 @@ data class CreatedThreadMessage(
 class ChatRepository(
     private val db: FirebaseFirestore,
     private val auth: FirebaseAuth = Firebase.auth,
-) {
+) : ChatStore {
+    override fun isCurrentUser(userId: String) = auth.currentUser?.uid == userId
+
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
             context.applicationContext.getString(R.string.firestore_database_id),
@@ -57,7 +59,7 @@ class ChatRepository(
         return uid
     }
 
-    fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
+    override fun observeUserProfile(userId: String): Flow<UserProfile?> = flow {
         val uid = requireMatchingUserId(userId)
         val path = "users/$uid"
         emitAll(
@@ -80,7 +82,7 @@ class ChatRepository(
         )
     }
 
-    suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
+    override suspend fun ensureUserProfile(userId: String, displayName: String): Result<Unit> {
         val path = "users/$userId"
         return try {
             val uid = requireMatchingUserId(userId)
@@ -107,11 +109,11 @@ class ChatRepository(
         }
     }
 
-    suspend fun updateUserPreferences(
+    override suspend fun updateUserPreferences(
         userId: String,
         defaultPersona: BotPersona,
         customInstructions: String,
-        displayName: String? = null,
+        displayName: String?,
     ): Result<Unit> {
         val path = "users/$userId"
         return try {
@@ -136,7 +138,7 @@ class ChatRepository(
         }
     }
 
-    fun observeThreads(userId: String): Flow<List<ChatThread>> = flow {
+    override fun observeThreads(userId: String): Flow<List<ChatThread>> = flow {
         val uid = requireMatchingUserId(userId)
         val path = "users/$uid/threads"
         emitAll(
@@ -159,7 +161,7 @@ class ChatRepository(
         )
     }
 
-    fun observeMessages(userId: String, threadId: String): Flow<List<ChatMessage>> = flow {
+    override fun observeMessages(userId: String, threadId: String): Flow<List<ChatMessage>> = flow {
         val uid = requireMatchingUserId(userId)
         require(threadId.isNotBlank()) { "Thread ID cannot be blank" }
         val path = "users/$uid/threads/$threadId/messages"
@@ -183,7 +185,7 @@ class ChatRepository(
         )
     }
 
-    suspend fun fetchMessagesOnce(userId: String, threadId: String): Result<List<ChatMessage>> {
+    override suspend fun fetchMessagesOnce(userId: String, threadId: String): Result<List<ChatMessage>> {
         val path = "users/$userId/threads/$threadId/messages"
         return try {
             val uid = requireMatchingUserId(userId)
@@ -207,13 +209,13 @@ class ChatRepository(
         }
     }
 
-    suspend fun createThreadWithUserMessage(
+    override suspend fun createThreadWithUserMessage(
         userId: String,
         title: String,
         persona: BotPersona,
         messageContent: String,
         hasAttachment: Boolean,
-        attachmentLabel: String? = null,
+        attachmentLabel: String?,
     ): Result<CreatedThreadMessage> {
         var docPath = "users/$userId/threads"
         return try {
@@ -268,14 +270,14 @@ class ChatRepository(
         }
     }
 
-    suspend fun appendMessage(
+    override suspend fun appendMessage(
         userId: String,
         threadId: String,
         role: MessageRole,
         content: String,
         persona: BotPersona,
         hasAttachment: Boolean,
-        attachmentLabel: String? = null,
+        attachmentLabel: String?,
     ): Result<String> {
         val docPath = "users/$userId/threads/$threadId/messages"
         return try {
@@ -347,7 +349,7 @@ class ChatRepository(
      * Atomically deletes the previous assistant message document(s) and writes the replacement
      * reply (splitting across ordered multi-part records if needed) in one Firestore WriteBatch.
      */
-    suspend fun replaceAssistantMessages(
+    override suspend fun replaceAssistantMessages(
         userId: String,
         threadId: String,
         messageIdsToDelete: List<String>,
@@ -417,7 +419,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun togglePinThread(userId: String, threadId: String, pinned: Boolean): Result<Unit> {
+    override suspend fun togglePinThread(userId: String, threadId: String, pinned: Boolean): Result<Unit> {
         val docPath = "users/$userId/threads/$threadId"
         return try {
             val uid = requireMatchingUserId(userId)
@@ -440,7 +442,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun renameThread(userId: String, threadId: String, newTitle: String): Result<Unit> {
+    override suspend fun renameThread(userId: String, threadId: String, newTitle: String): Result<Unit> {
         val docPath = "users/$userId/threads/$threadId"
         return try {
             val uid = requireMatchingUserId(userId)
@@ -465,7 +467,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun updateThreadPersona(
+    override suspend fun updateThreadPersona(
         userId: String,
         threadId: String,
         persona: BotPersona,
@@ -511,7 +513,7 @@ class ChatRepository(
         }
     }
 
-    suspend fun deleteThread(userId: String, threadId: String): Result<Unit> {
+    override suspend fun deleteThread(userId: String, threadId: String): Result<Unit> {
         val docPath = "users/$userId/threads/$threadId"
         return try {
             val uid = requireMatchingUserId(userId)

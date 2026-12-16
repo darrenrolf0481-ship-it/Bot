@@ -167,7 +167,8 @@ import com.example.model.DefaultQuickPrompts
 import com.example.model.MessageRole
 import com.example.model.QuickPrompt
 import com.example.model.TokenUsageEstimator
-import com.google.firebase.firestore.FirebaseFirestore
+import com.example.data.LocalChatStore
+import com.example.agent.rememberAgentSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -177,6 +178,7 @@ fun ChatWorkspaceRoute(
     userDisplayName: String,
     userEmail: String?,
     currentThemeMode: ThemeMode,
+    local: Boolean = false,
     onSelectTheme: (ThemeMode) -> Unit,
     onSignOut: () -> Unit,
 ) {
@@ -187,10 +189,8 @@ fun ChatWorkspaceRoute(
                 val app = checkNotNull(this[APPLICATION_KEY]) {
                     "APPLICATION_KEY missing from CreationExtras"
                 }
-                val databaseId = app.getString(R.string.firestore_database_id)
-                val db = FirebaseFirestore.getInstance(databaseId)
                 ChatViewModel(
-                    repository = ChatRepository(db),
+                    repository = if (local) LocalChatStore(app) else ChatRepository(app),
                     aiService = GrokAiService(),
                     providerPreferences = AiProviderPreferences(app.applicationContext),
                     neuralMemoryPreferences = NeuralMemoryPreferences(app.applicationContext),
@@ -224,6 +224,7 @@ private fun ChatWorkspaceScreen(
     onSignOut: () -> Unit,
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
+    val agentSession = rememberAgentSession(viewModel)
     val threadsState by viewModel.threadsState.collectAsStateWithLifecycle()
     val messagesState by viewModel.messagesState.collectAsStateWithLifecycle()
     val profile by viewModel.userProfile.collectAsStateWithLifecycle()
@@ -1024,6 +1025,8 @@ private fun ChatWorkspaceScreen(
 
     if (showSettingsSheet) {
         SettingsBottomSheet(
+            local = viewModel.local,
+            agentPanel = { agentSession.Panel() },
             userEmail = userEmail,
             userDisplayName = userDisplayName,
             profile = profile,
@@ -1053,6 +1056,7 @@ private fun ChatWorkspaceScreen(
             },
             onSavePreferences = viewModel::savePreferences,
             onSignOut = {
+                agentSession.disable()
                 viewModel.stopStreaming()
                 onSignOut()
             },

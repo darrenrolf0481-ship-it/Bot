@@ -7,7 +7,7 @@ import com.example.core.AgentSkillPreferences
 import com.example.core.AgentSkillState
 import com.example.core.AiProvider
 import com.example.core.AiProviderConfig
-import com.example.core.AiProviderPreferences
+import com.example.core.ProviderSettings
 import com.example.core.AvatarPreferences
 import com.example.core.DEFAULT_NEURAL_MEMORY_BRAIN_ID
 import com.example.core.DEFAULT_OMNIROUTER_BASE_URL
@@ -25,7 +25,8 @@ import com.example.data.ChatAttachment
 import com.example.data.ChatExportFormat
 import com.example.data.ChatExportScope
 import com.example.data.ChatHistoryExporter
-import com.example.data.ChatRepository
+import com.example.data.ChatStore
+import com.example.data.LocalChatStore
 import com.example.data.ExportableThread
 import com.example.data.GitHubClient
 import com.example.data.GrokAiService
@@ -63,6 +64,9 @@ import kotlinx.coroutines.flow.onStart
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeoutOrNull
 
 private const val TAG = "ChatViewModel"
@@ -89,6 +93,9 @@ sealed interface ProviderKeyTestState {
 }
 
 data class ChatUiState(
+    val turnId: Long = 0,
+    val turnStatus: String = "idle",
+    val replyId: String? = null,
     val activeThreadId: String? = null,
     val selectedPersona: BotPersona = BotPersona.WITTY,
     val isStreaming: Boolean = false,
@@ -134,17 +141,22 @@ private data class FailedTurnState(
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class ChatViewModel(
-    private val repository: ChatRepository,
-    private val aiService: GrokAiService,
-    private val providerPreferences: AiProviderPreferences,
-    private val neuralMemoryPreferences: NeuralMemoryPreferences,
-    private val agentSkillPreferences: AgentSkillPreferences,
-    private val avatarPreferences: AvatarPreferences,
-    private val currentUserId: String,
+    internal val repository: ChatStore,
+    internal val aiService: GrokAiService,
+    internal val providerPreferences: ProviderSettings,
+    internal val neuralMemoryPreferences: NeuralMemoryPreferences,
+    internal val agentSkillPreferences: AgentSkillPreferences,
+    internal val avatarPreferences: AvatarPreferences,
+    internal val currentUserId: String,
     private val userDisplayName: String,
-    private val neuralMemoryClient: NeuralMemoryClient = NeuralMemoryClient(),
-    private val gitHubClient: GitHubClient = GitHubClient(),
+    internal val neuralMemoryClient: NeuralMemoryClient = NeuralMemoryClient(),
+    internal val gitHubClient: GitHubClient = GitHubClient(),
 ) : ViewModel() {
+    internal val local get() = repository is LocalChatStore
+
+    override fun onCleared() {
+        (repository as? LocalChatStore)?.close()
+    }
 
     private val _uiState = MutableStateFlow(ChatUiState())
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
@@ -159,7 +171,6 @@ class ChatViewModel(
     private var neuralStatsJob: Job? = null
     private var skillImportJob: Job? = null
     private var exportJob: Job? = null
-    private var manualStopRequested = false
     private var hasInitializedPersonaFromProfile = false
 
     private var failedTurn: FailedTurnState? = null
@@ -309,11 +320,15 @@ class ChatViewModel(
     }
 
     fun selectPersona(persona: BotPersona) {
-        _uiState.update { it.copy(selectedPersona = persona) }
+        setSelectedPersona(persona)
         val threadId = activeThreadIdFlow.value ?: return
         viewModelScope.launch {
             repository.updateThreadPersona(currentUserId, threadId, persona)
         }
+    }
+
+    internal fun setSelectedPersona(persona: BotPersona) {
+        _uiState.update { it.copy(selectedPersona = persona) }
     }
 
     fun updateSearchQuery(query: String) {
@@ -330,17 +345,27 @@ class ChatViewModel(
     }
 
     fun stopStreaming() {
-        val job = streamingJob
-        if (job != null && job.isActive) {
-            manualStopRequested = true
-            job.cancel()
-        }
+        val job = streamingJob ?: return
         streamingJob = null
+        job.cancel(StoppedByUser())
         _uiState.update {
             it.copy(
+                turnStatus = "stopped",
+                isRecallingMemory = false,
                 isStreaming = false,
                 streamingText = "",
             )
+        }
+    }
+
+    private class StoppedByUser : CancellationException("Generation stopped")
+
+    internal fun providerProblem(): String? = with(providerConfig.value) {
+        when {
+            local && provider == AiProvider.GEMINI -> "Gemini requires Firebase. Choose a router in Settings."
+            provider == AiProvider.OPENROUTER && !hasEffectiveOpenRouterKey -> "Configure an OpenRouter key in Settings."
+            provider == AiProvider.OMNIROUTER && !hasEffectiveOmniRouterKey -> "Configure an OmniRouter key in Settings."
+            else -> null
         }
     }
 
@@ -349,6 +374,10 @@ class ChatViewModel(
         mimeType: String,
         onTranscriptReady: (String) -> Unit,
     ) {
+        if (local) {
+            _uiState.update { it.copy(errorMessage = "Transcription requires Firebase.") }
+            return
+        }
         if (audioBytes.isEmpty()) return
         cancelVoiceTranscription()
         _uiState.update {
@@ -431,23 +460,8 @@ class ChatViewModel(
             }
         }
 
-        val currentProvider = providerConfig.value
-        if (currentProvider.provider == AiProvider.OPENROUTER && !currentProvider.hasEffectiveOpenRouterKey) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = "OpenRouter is selected, but no API key is configured. Open Settings to add your OpenRouter key or switch back to Built-in Gemini.",
-                    canRetryFailedTurn = false,
-                )
-            }
-            return false
-        }
-        if (currentProvider.provider == AiProvider.OMNIROUTER && !currentProvider.hasEffectiveOmniRouterKey) {
-            _uiState.update {
-                it.copy(
-                    errorMessage = "OmniRouter is selected, but no API key is configured. Open Settings to add your OmniRouter key or switch back to Built-in Gemini.",
-                    canRetryFailedTurn = false,
-                )
-            }
+        providerProblem()?.let { problem ->
+            _uiState.update { it.copy(errorMessage = problem, canRetryFailedTurn = false) }
             return false
         }
 
@@ -519,10 +533,10 @@ class ChatViewModel(
         attachment: ChatAttachment?,
         persona: BotPersona,
     ) {
-        manualStopRequested = false
         failedTurn = null
         _uiState.update {
             it.copy(
+                turnId = it.turnId + 1, turnStatus = "running", replyId = null,
                 selectedPersona = persona,
                 isStreaming = true,
                 streamingText = "",
@@ -532,12 +546,14 @@ class ChatViewModel(
             )
         }
 
-        streamingJob = viewModelScope.launch {
+        streamingJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             var targetThreadId = existingThreadId
             var savedUserMessageId = alreadySavedUserMessageId
             var partialText = ""
+            var savingReply = false
 
             fun recordFailedTurn(message: String) {
+                if (streamingJob !== coroutineContext[Job]) return
                 failedTurn = FailedTurnState(
                     threadId = targetThreadId,
                     savedUserMessageId = savedUserMessageId,
@@ -552,6 +568,7 @@ class ChatViewModel(
                     it.copy(
                         isStreaming = false,
                         streamingText = "",
+                        turnStatus = "failed",
                         errorMessage = message,
                         canRetryFailedTurn = true,
                     )
@@ -628,10 +645,13 @@ class ChatViewModel(
                     memoryContext = memoryContext,
                     threadId = safeThreadId,
                     onStreamChunk = { accumulated ->
-                        partialText = accumulated
-                        _uiState.update { it.copy(streamingText = accumulated) }
+                        if (isActive) {
+                            partialText = accumulated
+                            _uiState.update { it.copy(streamingText = accumulated) }
+                        }
                     },
                 )
+                ensureActive()
                 val fullReply = replyResult.text
                 recordTurnUsage(replyResult.usage)
 
@@ -640,6 +660,7 @@ class ChatViewModel(
                     return@launch
                 }
 
+                savingReply = true
                 val savedReply = repository.appendMessage(
                     userId = currentUserId,
                     threadId = safeThreadId,
@@ -666,6 +687,7 @@ class ChatViewModel(
                 failedTurn = null
                 _uiState.update {
                     it.copy(
+                        turnStatus = "completed", replyId = savedReply.getOrThrow(),
                         isStreaming = false,
                         streamingText = "",
                         canRetryFailedTurn = false,
@@ -675,7 +697,7 @@ class ChatViewModel(
                 Log.e(TAG, "AI streaming timed out after fallback attempt", e)
                 recordFailedTurn("Response timed out. Please tap Retry to try again.")
             } catch (e: CancellationException) {
-                if (manualStopRequested && partialText.isNotBlank() && targetThreadId != null) {
+                if (e is StoppedByUser && !savingReply && partialText.isNotBlank() && targetThreadId != null) {
                     val threadIdToSave = targetThreadId
                     val savedPartial = "$partialText\n\n_(Generation stopped)_"
                     viewModelScope.launch {
@@ -692,15 +714,23 @@ class ChatViewModel(
                         }
                     }
                 }
-                _uiState.update { it.copy(isStreaming = false, streamingText = "") }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Streaming AI generation failed", e)
                 recordFailedTurn(e.localizedMessage ?: "GrokBot ran into an error. Please retry.")
             } finally {
-                manualStopRequested = false
-                streamingJob = null
+                finishTurn(coroutineContext[Job])
             }
+        }
+        streamingJob?.start()
+    }
+
+    private fun finishTurn(job: Job?) {
+        if (streamingJob !== job) return
+        streamingJob = null
+        _uiState.update {
+            if (it.turnStatus != "running") it
+            else it.copy(turnStatus = "failed", isStreaming = false, streamingText = "")
         }
     }
 
@@ -710,6 +740,10 @@ class ChatViewModel(
      * in a single Firestore batch.
      */
     fun regenerateLastReply() {
+        providerProblem()?.let { problem ->
+            _uiState.update { it.copy(errorMessage = problem) }
+            return
+        }
         val threadId = activeThreadIdFlow.value ?: return
         val synced = currentSyncedMessages() ?: return
         val messages = synced.messages
@@ -739,10 +773,10 @@ class ChatViewModel(
 
         val persona = _uiState.value.selectedPersona
 
-        manualStopRequested = false
         failedTurn = null
         _uiState.update {
             it.copy(
+                turnId = it.turnId + 1, turnStatus = "running", replyId = null,
                 isStreaming = true,
                 streamingText = "",
                 streamingPersona = persona,
@@ -751,7 +785,7 @@ class ChatViewModel(
             )
         }
 
-        streamingJob = viewModelScope.launch {
+        streamingJob = viewModelScope.launch(start = CoroutineStart.LAZY) {
             try {
                 val customInstructions = userProfile.value?.customInstructions.orEmpty()
                 val activeSkills = currentActiveSkills()
@@ -767,9 +801,10 @@ class ChatViewModel(
                     memoryContext = memoryContext,
                     threadId = threadId,
                     onStreamChunk = { accumulated ->
-                        _uiState.update { it.copy(streamingText = accumulated) }
+                        if (isActive) _uiState.update { it.copy(streamingText = accumulated) }
                     },
                 )
+                ensureActive()
                 val reply = replyResult.text
                 recordTurnUsage(replyResult.usage)
 
@@ -803,7 +838,8 @@ class ChatViewModel(
                     return@launch
                 }
 
-                _uiState.update { it.copy(isStreaming = false, streamingText = "") }
+                _uiState.update { it.copy(isStreaming = false, streamingText = "",
+                    turnStatus = "completed", replyId = commitResult.getOrThrow().first()) }
             } catch (e: TimeoutCancellationException) {
                 Log.e(TAG, "Regenerate timed out", e)
                 _uiState.update {
@@ -814,7 +850,6 @@ class ChatViewModel(
                     )
                 }
             } catch (e: CancellationException) {
-                _uiState.update { it.copy(isStreaming = false, streamingText = "") }
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Regenerate failed", e)
@@ -827,10 +862,10 @@ class ChatViewModel(
                     )
                 }
             } finally {
-                manualStopRequested = false
-                streamingJob = null
+                finishTurn(coroutineContext[Job])
             }
         }
+        streamingJob?.start()
     }
 
     fun togglePinThread(thread: ChatThread) {
@@ -1266,7 +1301,7 @@ class ChatViewModel(
                         AiProvider.OMNIROUTER ->
                             "Using OmniRouter (${omniRouterModelId.trim().ifBlank { DEFAULT_OMNIROUTER_MODEL }})."
                         AiProvider.GEMINI ->
-                            "Preferences synced to cloud."
+                            if (local) "Saved locally. Choose a router for AI replies." else "Preferences synced to cloud."
                     }
                     val memorySuffix = if (neuralMemoryConfig.isConfiguredAndEnabled) {
                         " NeuralMemory (${neuralMemoryConfig.resolvedBrainId()}) active."

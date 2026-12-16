@@ -225,7 +225,15 @@ data class AiProviderConfig(
 
 private val Context.aiProviderDataStore by preferencesDataStore(name = "grokbot_provider_prefs")
 
-class AiProviderPreferences(private val context: Context) {
+interface ProviderSettings {
+    val configFlow: Flow<AiProviderConfig>
+    suspend fun saveConfig(
+        provider: AiProvider, openRouterApiKey: String, openRouterModelId: String,
+        omniRouterApiKey: String, omniRouterBaseUrl: String, omniRouterModelId: String,
+    )
+}
+
+class AiProviderPreferences(private val context: Context) : ProviderSettings {
     private val providerKey = stringPreferencesKey("ai_provider")
     private val encryptedApiKeyKey = stringPreferencesKey("openrouter_api_key_enc")
     private val modelIdKey = stringPreferencesKey("openrouter_model_id")
@@ -233,7 +241,7 @@ class AiProviderPreferences(private val context: Context) {
     private val omniBaseUrlKey = stringPreferencesKey("omnirouter_base_url")
     private val omniModelIdKey = stringPreferencesKey("omnirouter_model_id")
 
-    val configFlow: Flow<AiProviderConfig> = context.aiProviderDataStore.data.map { prefs ->
+    override val configFlow: Flow<AiProviderConfig> = context.aiProviderDataStore.data.map { prefs ->
         val provider = AiProvider.fromRaw(prefs[providerKey])
         val encryptedKey = prefs[encryptedApiKeyKey].orEmpty()
         val decryptedKey = if (encryptedKey.isNotEmpty()) {
@@ -264,7 +272,7 @@ class AiProviderPreferences(private val context: Context) {
         )
     }
 
-    suspend fun saveConfig(
+    override suspend fun saveConfig(
         provider: AiProvider,
         openRouterApiKey: String,
         openRouterModelId: String,
