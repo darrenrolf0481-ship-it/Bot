@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "User-scoped preferences and default assistant persona settings.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID matching the document path."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name shown in workspace header."
+        },
+        "defaultPersona": {
+          "type": "string",
+          "enum": ["REGULAR", "WITTY", "DEEP", "CODER"],
+          "description": "Default GrokBot assistant persona mode."
+        },
+        "customInstructions": {
+          "type": "string",
+          "description": "Optional persistent custom system instructions for GrokBot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on mutation."
+        }
+      },
+      "required": ["userId", "displayName", "defaultPersona", "createdAt", "updatedAt"]
+    },
+    "ChatThread": {
+      "title": "ChatThread",
+      "description": "A user-owned AI conversation thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent userId path segment."
+        },
+        "title": {
+          "type": "string",
+          "description": "Short descriptive thread title."
+        },
+        "persona": {
+          "type": "string",
+          "enum": ["REGULAR", "WITTY", "DEEP", "CODER"],
+          "description": "Active GrokBot persona mode for this conversation."
+        },
+        "pinned": {
+          "type": "boolean",
+          "description": "Whether the thread is pinned to the top of the drawer."
+        },
+        "lastMessagePreview": {
+          "type": "string",
+          "description": "Truncated preview of the latest message in the thread."
+        },
+        "messageCount": {
+          "type": "integer",
+          "description": "Total number of messages stored in this thread."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on mutation."
+        }
+      },
+      "required": [
+        "userId",
+        "title",
+        "persona",
+        "pinned",
+        "lastMessagePreview",
+        "messageCount",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ChatMessage": {
+      "title": "ChatMessage",
+      "description": "An individual user or assistant message inside a chat thread.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Owner UID matching parent userId path segment."
+        },
+        "threadId": {
+          "type": "string",
+          "description": "Parent thread document ID."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ASSISTANT"],
+          "description": "Sender role of the chat message."
+        },
+        "content": {
+          "type": "string",
+          "description": "Markdown or plain text message content."
+        },
+        "persona": {
+          "type": "string",
+          "enum": ["REGULAR", "WITTY", "DEEP", "CODER"],
+          "description": "Persona active when this message was sent or generated."
+        },
+        "hasAttachment": {
+          "type": "boolean",
+          "description": "Indicates whether a photo or document attachment accompanied the prompt."
+        },
+        "attachmentLabel": {
+          "type": "string",
+          "description": "Optional filename or summary label for the attached photo or document."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp() on creation."
+        }
+      },
+      "required": [
+        "userId",
+        "threadId",
+        "role",
+        "content",
+        "persona",
+        "hasAttachment",
+        "createdAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "User profile and GrokBot assistant preferences."
+    },
+    "/users/{userId}/threads/{threadId}": {
+      "schema": { "$ref": "#/entities/ChatThread" },
+      "description": "User-scoped conversation threads."
+    },
+    "/users/{userId}/threads/{threadId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessage" },
+      "description": "Messages belonging to a specific user conversation thread."
+    }
+  }
+}
