@@ -7,9 +7,12 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.example.model.AgentSkill
+import com.example.model.DEFAULT_OFFICE_MAX_TURNS
 import com.example.model.MAX_ACTIVE_SKILLS
 import com.example.model.MAX_SKILL_INSTRUCTIONS_CHARS
 import com.example.model.SkillCategory
+import com.example.model.SkillLane
+import com.example.model.SkillPolicy
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
@@ -90,6 +93,11 @@ class AgentSkillPreferences(private val context: Context) {
                     put("sourceRepo", skill.sourceRepo.take(120))
                     put("instructions", skill.instructions.take(MAX_SKILL_INSTRUCTIONS_CHARS))
                     put("starterPrompt", skill.starterPrompt.take(240))
+                    put("policyLane", skill.policy.lane.wireName)
+                    put("policyWorkspace", skill.policy.workspace.take(64))
+                    put("policyDraftOnly", skill.policy.draftOnly)
+                    put("policyMaxTurns", skill.policy.maxTurns)
+                    put("policyAllowedTools", JSONArray(skill.policy.allowedTools.sorted()))
                 },
             )
         }
@@ -117,6 +125,21 @@ class AgentSkillPreferences(private val context: Context) {
                         instructions = instructions,
                         starterPrompt = obj.optString("starterPrompt", "").trim(),
                         isCustom = true,
+                        policy = SkillPolicy(
+                            lane = SkillLane.fromRaw(obj.optString("policyLane", "")),
+                            workspace = obj.optString("policyWorkspace", "").trim(),
+                            draftOnly = obj.optBoolean("policyDraftOnly", false),
+                            maxTurns = obj.optInt("policyMaxTurns", DEFAULT_OFFICE_MAX_TURNS).coerceIn(1, 20),
+                            allowedTools = buildSet {
+                                val toolsArr = obj.optJSONArray("policyAllowedTools")
+                                if (toolsArr != null) {
+                                    for (j in 0 until toolsArr.length()) {
+                                        val toolName = toolsArr.optString(j, "").trim().lowercase()
+                                        if (toolName.isNotEmpty()) add(toolName)
+                                    }
+                                }
+                            },
+                        ),
                     ),
                 )
             }

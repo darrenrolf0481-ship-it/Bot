@@ -1,24 +1,61 @@
 package com.example.agent
 
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.selection.SelectionContainer
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.viewModelScope
 import com.example.ui.chat.ChatViewModel
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.Closeable
 import java.io.IOException
+import java.util.WeakHashMap
 
+private val sessionCache = WeakHashMap<ChatViewModel, AgentSession>()
+
+/**
+ * ViewModel-scoped session so screen rotation or split-screen never tears down active loopback listeners.
+ * Listeners shut down automatically when [ChatViewModel] clears or when Darren taps Revoke/Disable.
+ */
 @Composable
 internal fun rememberAgentSession(vm: ChatViewModel): AgentSession {
     val context = LocalContext.current.applicationContext
-    val scope = rememberCoroutineScope()
-    val session = remember(vm) { AgentSession(context, vm, scope) }
-    DisposableEffect(session) {
-        onDispose { session.disable() }
+    return synchronized(sessionCache) {
+        sessionCache.getOrPut(vm) {
+            AgentSession(context, vm, vm.viewModelScope).also { created ->
+                vm.addCloseable(Closeable { created.disableAll() })
+            }
+        }
     }
-    return session
 }
 
 internal class AgentSession(
@@ -26,60 +63,279 @@ internal class AgentSession(
     private val vm: ChatViewModel,
     private val scope: CoroutineScope,
 ) {
-    private var server by mutableStateOf<LocalAgentServer?>(null)
-    private var running by mutableStateOf<Job?>(null)
-    private var failed by mutableStateOf(false)
+    private var sharedWorkspace: AgentWorkspace? = null
+    private var workspaceFeedsJob: Job? = null
 
-    private fun enable() {
-        if (running != null) return
-        failed = false
-        running = scope.launch(Dispatchers.IO) {
+    private var adminServer by mutableStateOf<LocalAgentServer?>(null)
+    private var adminJob by mutableStateOf<Job?>(null)
+    private var adminFailed by mutableStateOf(false)
+
+    private var mamaServer by mutableStateOf<LocalAgentServer?>(null)
+    private var mamaJob by mutableStateOf<Job?>(null)
+    private var mamaFailed by mutableStateOf(false)
+
+    private var sevenServer by mutableStateOf<LocalAgentServer?>(null)
+    private var sevenJob by mutableStateOf<Job?>(null)
+    private var sevenFailed by mutableStateOf(false)
+
+    private var lastFlushNotice by mutableStateOf("")
+
+    private fun ensureWorkspace(): AgentWorkspace {
+        val existing = sharedWorkspace
+        if (existing != null) return existing
+        val created = AgentWorkspace(context, vm)
+        sharedWorkspace = created
+        workspaceFeedsJob?.cancel()
+        workspaceFeedsJob = scope.launch(Dispatchers.Main.immediate) {
+            created.subscribe(this)
+            awaitCancellation()
+        }
+        return created
+    }
+
+    private fun cleanupWorkspaceIfIdle() {
+        if (adminJob == null && mamaJob == null && sevenJob == null) {
+            workspaceFeedsJob?.cancel()
+            workspaceFeedsJob = null
+            sharedWorkspace = null
+        }
+    }
+
+    private fun enableLane(lane: OfficeLane) {
+        when (lane) {
+            OfficeLane.ADMIN -> if (adminJob != null) return else adminFailed = false
+            OfficeLane.MAMA -> if (mamaJob != null) return else mamaFailed = false
+            OfficeLane.SEVEN -> if (sevenJob != null) return else sevenFailed = false
+        }
+        val job = scope.launch(Dispatchers.IO) {
             try {
                 LocalAgentServer().use { listener ->
                     withContext(Dispatchers.Main) {
-                        val workspace = AgentWorkspace(context, vm)
-                        workspace.subscribe(this)
-                        listener.start(workspace::dispatch)
-                        server = listener
+                        val workspace = ensureWorkspace()
+                        listener.start { request -> workspace.dispatch(request, lane) }
+                        when (lane) {
+                            OfficeLane.ADMIN -> adminServer = listener
+                            OfficeLane.MAMA -> mamaServer = listener
+                            OfficeLane.SEVEN -> sevenServer = listener
+                        }
                         awaitCancellation()
                     }
                 }
             } catch (_: IOException) {
                 withContext(Dispatchers.Main) {
-                    failed = true
-                    disable()
+                    when (lane) {
+                        OfficeLane.ADMIN -> adminFailed = true
+                        OfficeLane.MAMA -> mamaFailed = true
+                        OfficeLane.SEVEN -> sevenFailed = true
+                    }
+                    disableLane(lane)
                 }
             }
         }
+        when (lane) {
+            OfficeLane.ADMIN -> adminJob = job
+            OfficeLane.MAMA -> mamaJob = job
+            OfficeLane.SEVEN -> sevenJob = job
+        }
     }
 
-    fun disable() {
-        running?.cancel()
-        running = null
-        server?.close()
-        server = null
+    fun disableLane(lane: OfficeLane) {
+        when (lane) {
+            OfficeLane.ADMIN -> {
+                adminJob?.cancel()
+                adminJob = null
+                adminServer?.close()
+                adminServer = null
+            }
+            OfficeLane.MAMA -> {
+                mamaJob?.cancel()
+                mamaJob = null
+                mamaServer?.close()
+                mamaServer = null
+                vm.stopStreaming()
+            }
+            OfficeLane.SEVEN -> {
+                sevenJob?.cancel()
+                sevenJob = null
+                sevenServer?.close()
+                sevenServer = null
+                vm.stopStreaming()
+            }
+        }
+        cleanupWorkspaceIfIdle()
+    }
+
+    fun flushLaneNow(lane: OfficeLane) {
+        scope.launch {
+            val ws = sharedWorkspace ?: AgentWorkspace(context, vm)
+            val result = runCatching { ws.flushLane(lane) }.getOrNull()
+            val count = result?.optInt("flushedThreads", 0) ?: 0
+            lastFlushNotice = "${lane.displayName} Episodic Flush complete ($count ephemeral thread(s) cleared, skills & budget reset)."
+        }
+    }
+
+    fun disable() = disableAll()
+
+    fun disableAll() {
+        disableLane(OfficeLane.MAMA)
+        disableLane(OfficeLane.SEVEN)
+        disableLane(OfficeLane.ADMIN)
+    }
+
+    private fun copyToClipboard(ctx: Context, label: String, text: String) {
+        val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+        cm.setPrimaryClip(ClipData.newPlainText(label, text))
+        Toast.makeText(ctx, "$label copied", Toast.LENGTH_SHORT).show()
     }
 
     @Composable
     fun Panel() {
-        Column {
-            Text("Local agent control", style = MaterialTheme.typography.titleMedium)
+        val ctx = LocalContext.current
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                "A connected agent can read, export and delete conversations, change settings, " +
-                    "and use paid services. Share the session key only with trusted agents.",
-                style = MaterialTheme.typography.bodyMedium,
+                "Local agent & Office lanes (127.0.0.1 only)",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            val active = server
-            if (active != null) {
-                Text("Listening on 127.0.0.1 · Port " + active.port)
-                Text("Select and copy the session key. Disabling access invalidates it.")
-                SelectionContainer {
-                    Text(active.token, style = MaterialTheme.typography.bodySmall)
-                }
+            Text(
+                "On-demand Office only — no background timers or auto-wakes. Each lane gets its own ephemeral loopback port, 256-bit key, budget, and one-tap kill switch.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            // 1. Admin Lane (Darren's full bridge)
+            LaneCard(
+                title = "Admin Local Agent (Full Control)",
+                subtitle = "Full workspace access for Darren's trusted CLI/MCP tools. Manual kill switch only.",
+                server = adminServer,
+                isRunning = adminJob != null,
+                failed = adminFailed,
+                envPrefix = "GROKBOT",
+                onToggle = { if (adminJob == null) enableLane(OfficeLane.ADMIN) else disableLane(OfficeLane.ADMIN) },
+                onCopyExport = { s ->
+                    copyToClipboard(ctx, "Admin export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
+                },
+                onFlush = null,
+            )
+
+            HorizontalDivider()
+
+            // 2. Mama Office Lane (OFF by default, draft-only, zero Seven/Titan access)
+            LaneCard(
+                title = "Mama Office Lane (Draft-Only)",
+                subtitle = "On-demand only · workspace [mama-office] · max 8 turns · blocks Seven/Titan & destructive tools.",
+                server = mamaServer,
+                isRunning = mamaJob != null,
+                failed = mamaFailed,
+                envPrefix = "MAMA_OFFICE",
+                onToggle = { if (mamaJob == null) enableLane(OfficeLane.MAMA) else disableLane(OfficeLane.MAMA) },
+                onCopyExport = { s ->
+                    copyToClipboard(ctx, "Mama Office export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
+                },
+                onFlush = { flushLaneNow(OfficeLane.MAMA) },
+            )
+
+            // 3. Seven Office Lane (OFF by default, draft-only, Home-Silo + Zero-Relay + Episodic Flush)
+            LaneCard(
+                title = "Seven Office Lane (Draft-Only)",
+                subtitle = "On-demand only · workspace [seven-office] · max 8 turns · Home-Silo Lock, Zero-Relay Guard & Episodic Flush.",
+                server = sevenServer,
+                isRunning = sevenJob != null,
+                failed = sevenFailed,
+                envPrefix = "SEVEN_OFFICE",
+                onToggle = { if (sevenJob == null) enableLane(OfficeLane.SEVEN) else disableLane(OfficeLane.SEVEN) },
+                onCopyExport = { s ->
+                    copyToClipboard(ctx, "Seven Office export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
+                },
+                onFlush = { flushLaneNow(OfficeLane.SEVEN) },
+            )
+
+            if (lastFlushNotice.isNotBlank()) {
+                Text(
+                    text = lastFlushNotice,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
             }
-            if (failed) Text("Could not open the local socket.", color = MaterialTheme.colorScheme.error)
-            OutlinedButton(onClick = { if (running == null) enable() else disable() }) {
-                Text(if (running == null) "Enable local agents" else "Disable local agents")
+        }
+    }
+
+    @Composable
+    private fun LaneCard(
+        title: String,
+        subtitle: String,
+        server: LocalAgentServer?,
+        isRunning: Boolean,
+        failed: Boolean,
+        envPrefix: String,
+        onToggle: () -> Unit,
+        onCopyExport: (LocalAgentServer) -> Unit,
+        onFlush: (() -> Unit)?,
+    ) {
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = title,
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (server != null) {
+                    Text(
+                        text = "127.0.0.1:${server.port} · $envPrefix active (manual kill switch)",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    SelectionContainer {
+                        Text(
+                            text = server.token,
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                    OutlinedButton(onClick = { onCopyExport(server) }) {
+                        Text("Copy export command")
+                    }
+                }
+                if (failed) {
+                    Text(
+                        "Could not open loopback socket.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = onToggle,
+                        colors = if (isRunning) {
+                            ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                        } else {
+                            ButtonDefaults.outlinedButtonColors()
+                        },
+                    ) {
+                        Text(if (isRunning) "Revoke & Close" else "Mint & Enable")
+                    }
+                    if (onFlush != null) {
+                        OutlinedButton(onClick = onFlush) {
+                            Text("Flush Session")
+                        }
+                    }
+                }
             }
         }
     }

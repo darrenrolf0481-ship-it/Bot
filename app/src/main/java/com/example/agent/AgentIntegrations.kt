@@ -108,7 +108,14 @@ internal fun AgentTools.registerIntegrations(vm: ChatViewModel) {
         json("active" to JSONArray(state.activeSkillIds.toList()),
             "skills" to JSONArray((BuiltInAgentSkills + state.customSkills).map {
                 json("id" to it.id, "name" to it.name, "summary" to it.summary, "category" to it.category.name,
-                    "source" to it.sourceRepo, "instructions" to it.instructions, "custom" to it.isCustom)
+                    "source" to it.sourceRepo, "instructions" to it.instructions, "custom" to it.isCustom,
+                    "policy" to json(
+                        "lane" to it.policy.lane.wireName,
+                        "workspace" to it.policy.workspace,
+                        "draftOnly" to it.policy.draftOnly,
+                        "maxTurns" to it.policy.maxTurns,
+                        "allowedTools" to JSONArray(it.policy.allowedTools.sorted()),
+                    ))
             }))
     }
     tool("activate_skills", "Replace active skills (up to four). Pass [] to clear.", strings("ids")) {
@@ -125,14 +132,20 @@ internal fun AgentTools.registerIntegrations(vm: ChatViewModel) {
         if (has("id") && custom.none { it.id == getString("id") }) invalid("Unknown custom skill.")
         if (!has("id") && custom.size >= MAX_CUSTOM_SKILLS) invalid("Delete a custom skill first.")
         val imported = if (has("source")) vm.gitHubClient.fetchSkillMarkdown(getString("source")).getOrThrow() else null
+        if (imported != null) {
+            val safety = validateSafeSkillMarkdown(imported.second)
+            if (!safety.safe) invalid("Rejected unsafe SKILL.md: ${safety.reasons.first()}")
+        }
         val parsed = imported?.let { parseSkillMarkdown(it.second, it.first) }
         val name = optString("name", parsed?.name.orEmpty()).trim()
         val instructions = optString("instructions", parsed?.instructions.orEmpty()).trim()
         if (name.isBlank() || instructions.isBlank()) invalid("Supply name and instructions or a GitHub source.")
+        val instrSafety = validateSafeSkillMarkdown(instructions)
+        if (!instrSafety.safe) invalid("Rejected unsafe skill instructions: ${instrSafety.reasons.first()}")
         val id = optString("id", "custom_" + UUID.randomUUID())
         prefs.saveCustomSkill(AgentSkill(id, name, choice("category", SkillCategory.CUSTOM),
             optString("summary", parsed?.description ?: instructions.take(120)), imported?.first ?: "Custom",
-            instructions, isCustom = true))
+            instructions, isCustom = true, policy = parsed?.policy ?: SkillPolicy()))
         json("id" to id)
     }
     tool("delete_skill", "Remove a custom skill and deactivate it.", string("id")) {

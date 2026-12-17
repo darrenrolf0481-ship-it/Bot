@@ -77,6 +77,8 @@ import com.example.model.SkillCategory
 
 private enum class SkillFilter(val label: String) {
     ALL("All"),
+    MAMA_OFFICE("Mama Office"),
+    SEVEN_OFFICE("Seven Office"),
     CODING("Coding"),
     DEEP_RESEARCH("Deep Research"),
     CUSTOM("Custom"),
@@ -201,6 +203,8 @@ fun SkillsPickerBottomSheet(
         allSkills.filter { skill ->
             val matchesCategory = when (selectedFilter) {
                 SkillFilter.ALL -> true
+                SkillFilter.MAMA_OFFICE -> skill.category == SkillCategory.MAMA_OFFICE
+                SkillFilter.SEVEN_OFFICE -> skill.category == SkillCategory.SEVEN_OFFICE
                 SkillFilter.CODING -> skill.category == SkillCategory.CODING
                 SkillFilter.DEEP_RESEARCH -> skill.category == SkillCategory.DEEP_RESEARCH
                 SkillFilter.CUSTOM -> skill.isCustom || skill.category == SkillCategory.CUSTOM
@@ -506,7 +510,13 @@ fun SkillsPickerBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(SkillCategory.CODING, SkillCategory.DEEP_RESEARCH, SkillCategory.CUSTOM).forEach { cat ->
+                            listOf(
+                                SkillCategory.MAMA_OFFICE,
+                                SkillCategory.SEVEN_OFFICE,
+                                SkillCategory.CODING,
+                                SkillCategory.DEEP_RESEARCH,
+                                SkillCategory.CUSTOM,
+                            ).forEach { cat ->
                                 FilterChip(
                                     selected = importCategory == cat,
                                     onClick = { importCategory = cat },
@@ -577,7 +587,13 @@ fun SkillsPickerBottomSheet(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalArrangement = Arrangement.spacedBy(6.dp),
                         ) {
-                            listOf(SkillCategory.CODING, SkillCategory.DEEP_RESEARCH, SkillCategory.CUSTOM).forEach { cat ->
+                            listOf(
+                                SkillCategory.MAMA_OFFICE,
+                                SkillCategory.SEVEN_OFFICE,
+                                SkillCategory.CODING,
+                                SkillCategory.DEEP_RESEARCH,
+                                SkillCategory.CUSTOM,
+                            ).forEach { cat ->
                                 FilterChip(
                                     selected = customCategory == cat,
                                     onClick = { customCategory = cat },
@@ -807,11 +823,15 @@ private fun SkillPickerCard(
 private fun skillAccent(category: SkillCategory): Color = when (category) {
     SkillCategory.CODING -> MaterialTheme.colorScheme.primary
     SkillCategory.DEEP_RESEARCH -> MaterialTheme.colorScheme.tertiary
+    SkillCategory.MAMA_OFFICE -> MaterialTheme.colorScheme.secondary
+    SkillCategory.SEVEN_OFFICE -> MaterialTheme.colorScheme.primary
     SkillCategory.CUSTOM -> MaterialTheme.colorScheme.secondary
 }
 
 private fun skillCategoryIcon(category: SkillCategory): ImageVector = when (category) {
     SkillCategory.CODING -> Icons.Rounded.Code
     SkillCategory.DEEP_RESEARCH -> Icons.Rounded.Science
+    SkillCategory.MAMA_OFFICE -> Icons.Rounded.AutoAwesome
+    SkillCategory.SEVEN_OFFICE -> Icons.Rounded.AutoAwesome
     SkillCategory.CUSTOM -> Icons.Rounded.AutoAwesome
 }

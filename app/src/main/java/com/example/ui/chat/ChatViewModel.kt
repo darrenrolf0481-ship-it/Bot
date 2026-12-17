@@ -44,9 +44,12 @@ import com.example.model.ChatThread
 import com.example.model.MAX_ACTIVE_SKILLS
 import com.example.model.MessageRole
 import com.example.model.SkillCategory
+import com.example.model.SkillLane
+import com.example.model.SkillPolicy
 import com.example.model.TurnUsageRecord
 import com.example.model.UserProfile
 import com.example.model.parseSkillMarkdown
+import com.example.model.validateSafeSkillMarkdown
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -435,6 +438,7 @@ class ChatViewModel(
         rawPrompt: String,
         attachment: ChatAttachment? = null,
         personaOverride: BotPersona? = null,
+        threadTitlePrefix: String = "",
     ): Boolean {
         val trimmedPrompt = rawPrompt.trim()
         if (trimmedPrompt.isEmpty() && attachment == null) return false
@@ -482,8 +486,21 @@ class ChatViewModel(
             effectivePrompt = effectivePrompt,
             attachment = attachment,
             persona = persona,
+            threadTitlePrefix = threadTitlePrefix,
         )
         return true
+    }
+
+    /**
+     * Clears ephemeral in-memory scratch state (attachments, failed turn cache, search query)
+     * during a companion Office Episodic Flush so Office data never bleeds into steady-state chat.
+     */
+    fun flushOfficeScratchState() {
+        stopStreaming()
+        failedTurn = null
+        attachmentCache.clear()
+        startNewChat()
+        updateSearchQuery("")
     }
 
     /**
@@ -532,6 +549,7 @@ class ChatViewModel(
         effectivePrompt: String,
         attachment: ChatAttachment?,
         persona: BotPersona,
+        threadTitlePrefix: String = "",
     ) {
         failedTurn = null
         _uiState.update {
@@ -578,15 +596,21 @@ class ChatViewModel(
             try {
                 if (savedUserMessageId == null) {
                     if (targetThreadId == null) {
+                        val baseTitle = buildThreadTitle(
+                            attachment?.displayName?.takeIf {
+                                effectivePrompt.startsWith("Analyze") ||
+                                    effectivePrompt.startsWith("Inspect") ||
+                                    effectivePrompt.startsWith("Review")
+                            } ?: effectivePrompt,
+                        )
+                        val resolvedTitle = if (threadTitlePrefix.isNotBlank()) {
+                            "${threadTitlePrefix.trim()} ${baseTitle.removePrefix(threadTitlePrefix.trim()).trim()}".take(64)
+                        } else {
+                            baseTitle
+                        }
                         val created = repository.createThreadWithUserMessage(
                             userId = currentUserId,
-                            title = buildThreadTitle(
-                                attachment?.displayName?.takeIf {
-                                    effectivePrompt.startsWith("Analyze") ||
-                                        effectivePrompt.startsWith("Inspect") ||
-                                        effectivePrompt.startsWith("Review")
-                                } ?: effectivePrompt,
-                            ),
+                            title = resolvedTitle,
                             persona = persona,
                             messageContent = effectivePrompt,
                             hasAttachment = attachment != null,
@@ -1396,8 +1420,20 @@ class ChatViewModel(
             _uiState.update { it.copy(skillStatusMessage = "Enter a skill name and instructions.") }
             return
         }
+        val safety = validateSafeSkillMarkdown(cleanInstructions)
+        if (!safety.safe) {
+            _uiState.update {
+                it.copy(skillStatusMessage = "Blocked unsafe skill: ${safety.reasons.first()}")
+            }
+            return
+        }
         val cleanSummary = summary.trim().ifBlank { cleanInstructions.lineSequence().firstOrNull().orEmpty().take(120) }
         val skillId = "custom_${System.currentTimeMillis()}"
+        val inferredLane = when (category) {
+            SkillCategory.MAMA_OFFICE -> SkillLane.MAMA
+            SkillCategory.SEVEN_OFFICE -> SkillLane.SEVEN
+            else -> SkillLane.SHARED
+        }
         val newSkill = AgentSkill(
             id = skillId,
             name = cleanName.take(64),
@@ -1406,6 +1442,15 @@ class ChatViewModel(
             sourceRepo = "Custom",
             instructions = cleanInstructions,
             isCustom = true,
+            policy = SkillPolicy(
+                lane = inferredLane,
+                workspace = when (inferredLane) {
+                    SkillLane.MAMA -> "mama-office"
+                    SkillLane.SEVEN -> "seven-office"
+                    SkillLane.SHARED -> ""
+                },
+                draftOnly = inferredLane != SkillLane.SHARED,
+            ),
         )
         viewModelScope.launch {
             agentSkillPreferences.saveCustomSkill(newSkill)
@@ -1423,6 +1468,16 @@ class ChatViewModel(
             val result = gitHubClient.fetchSkillMarkdown(trimmed)
             result.fold(
                 onSuccess = { (sourceLabel, markdown) ->
+                    val safety = validateSafeSkillMarkdown(markdown)
+                    if (!safety.safe) {
+                        _uiState.update {
+                            it.copy(
+                                isImportingSkill = false,
+                                skillStatusMessage = "Rejected unsafe SKILL.md from $sourceLabel: ${safety.reasons.first()}",
+                            )
+                        }
+                        return@fold
+                    }
                     val fallbackName = sourceLabel.substringBefore('/').let {
                         sourceLabel.substringAfterLast('/').removeSuffix(".md").ifBlank { sourceLabel }
                     }
@@ -1436,13 +1491,14 @@ class ChatViewModel(
                         sourceRepo = sourceLabel,
                         instructions = parsed.instructions,
                         isCustom = true,
+                        policy = parsed.policy,
                     )
                     agentSkillPreferences.saveCustomSkill(imported)
-                    activateSkill(skillId)
+                    // Saved inactive by default so Darren can inspect the full text before enabling.
                     _uiState.update {
                         it.copy(
                             isImportingSkill = false,
-                            skillStatusMessage = "Imported & activated \"${imported.name}\" from $sourceLabel.",
+                            skillStatusMessage = "Verified & saved \"${imported.name}\" (inactive — expand to review before enabling).",
                         )
                     }
                 },

@@ -11,12 +11,19 @@ import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.sync.Mutex
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.File
 
-internal class AgentWorkspace(context: Context, private val vm: ChatViewModel) {
+internal class AgentWorkspace(private val context: Context, private val vm: ChatViewModel) {
     private val db = vm.repository
     private val user = vm.currentUserId
     private val state get() = vm.uiState.value
     private val lock = Mutex()
+    private val auditDir = File(context.applicationContext.filesDir, "office_logs")
+    private val laneBreakers = mapOf(
+        OfficeLane.MAMA to OfficeLaneBreaker(defaultMaxTurns = OfficeLane.MAMA.defaultMaxTurns),
+        OfficeLane.SEVEN to OfficeLaneBreaker(defaultMaxTurns = OfficeLane.SEVEN.defaultMaxTurns),
+    )
+    private var activeDispatchLane: OfficeLane = OfficeLane.ADMIN
     private val tools = AgentTools().apply {
         registerChat()
         registerPreferences(vm, ThemePreferences(context.applicationContext))
@@ -29,16 +36,100 @@ internal class AgentWorkspace(context: Context, private val vm: ChatViewModel) {
             vm.agentSkillState, vm.avatarConfig).forEach { it.launchIn(scope) }
     }
 
-    suspend fun dispatch(request: JSONObject): JSONObject = withContext(Dispatchers.Main.immediate) {
+    suspend fun dispatch(request: JSONObject): JSONObject = dispatch(request, OfficeLane.ADMIN)
+
+    suspend fun dispatch(request: JSONObject, lane: OfficeLane): JSONObject = withContext(Dispatchers.Main.immediate) {
         checkSession()
-        val exclusive = request.optString("name") !in setOf("discover", "status", "stop")
+        val toolName = request.optString("name")
+        val args = request.optJSONObject("arguments") ?: JSONObject()
+        val exclusive = toolName !in setOf("discover", "status", "stop")
         if (exclusive && !lock.tryLock()) throw AgentError("busy", "Another command is running.")
         try {
-            tools.dispatch(request).also { checkSession() }
+            if (lane.isCompanionOffice) {
+                val skillState = vm.agentSkillPreferences.stateFlow.first()
+                val allSkills = BuiltInAgentSkills + skillState.customSkills
+                val activeSkills = allSkills.filter { it.id in skillState.activeSkillIds }
+                val effectiveCap = OfficeLanePolicy.effectiveMaxTurns(lane, activeSkills)
+                val breaker = laneBreakers.getValue(lane)
+                try {
+                    OfficeLanePolicy.validateDispatch(
+                        lane = lane,
+                        toolName = toolName,
+                        arguments = args,
+                        activeSkills = activeSkills,
+                        allSkills = allSkills,
+                    )
+                } catch (e: AgentError) {
+                    val snap = breaker.snapshot(effectiveCap)
+                    OfficeAuditLogger.appendReceipt(auditDir, lane, toolName, e.code, snap.turnsUsed, snap.maxTurns, e.message)
+                    throw e
+                }
+                val tripReason = breaker.checkAndRecord(toolName, effectiveCap)
+                if (tripReason != null) {
+                    vm.stopStreaming()
+                    val snap = breaker.snapshot(effectiveCap)
+                    OfficeAuditLogger.appendReceipt(auditDir, lane, toolName, "budget_exceeded", snap.turnsUsed, snap.maxTurns, tripReason)
+                    throw AgentError("budget_exceeded", tripReason)
+                }
+            }
+            activeDispatchLane = lane
+            val response = tools.dispatch(request).also { checkSession() }
+            if (lane.isCompanionOffice && toolName != "discover" && toolName != "status") {
+                val skillState = vm.agentSkillPreferences.stateFlow.first()
+                val allSkills = BuiltInAgentSkills + skillState.customSkills
+                val activeSkills = allSkills.filter { it.id in skillState.activeSkillIds }
+                val snap = laneBreakers.getValue(lane).snapshot(OfficeLanePolicy.effectiveMaxTurns(lane, activeSkills))
+                OfficeAuditLogger.appendReceipt(auditDir, lane, toolName, "ok", snap.turnsUsed, snap.maxTurns)
+            }
+            response
         } finally {
+            activeDispatchLane = OfficeLane.ADMIN
             if (exclusive) lock.unlock()
         }
     }
+
+    /**
+     * Verified Episodic Flush: clears ephemeral Office threads for [lane], deactivates lane skills,
+     * wipes in-memory scratch state, and resets the lane's turn/burst breaker.
+     */
+    suspend fun flushLane(lane: OfficeLane): JSONObject = withContext(Dispatchers.Main.immediate) {
+        checkSession()
+        vm.flushOfficeScratchState()
+        var flushedThreads = 0
+        if (lane.isCompanionOffice) {
+            val allThreads = runCatching { threads(OfficeLane.ADMIN) }.getOrDefault(emptyList())
+            val laneThreads = allThreads.filter { OfficeLanePolicy.isThreadAllowedForLane(lane, it.title) }
+            laneThreads.forEach { t ->
+                if (db.deleteThread(user, t.id).isSuccess) flushedThreads++
+            }
+            val skillState = vm.agentSkillPreferences.stateFlow.first()
+            val allSkills = BuiltInAgentSkills + skillState.customSkills
+            val remainingIds = skillState.activeSkillIds.filterNot { id ->
+                allSkills.firstOrNull { it.id == id }?.policy?.lane == lane.skillLane
+            }.toSet()
+            vm.agentSkillPreferences.setActiveSkillIds(remainingIds)
+            laneBreakers[lane]?.reset()
+            OfficeAuditLogger.appendReceipt(
+                auditDir,
+                lane,
+                "flush_session",
+                "episodic_flush",
+                turnsUsed = 0,
+                maxTurns = lane.defaultMaxTurns,
+                note = "flushedThreads=$flushedThreads",
+            )
+        }
+        json(
+            "lane" to lane.wireName,
+            "workspace" to lane.workspaceName,
+            "flushedThreads" to flushedThreads,
+            "activeSkillsCleared" to true,
+            "scratchCacheCleared" to true,
+            "turnCountReset" to true,
+        )
+    }
+
+    fun laneBreakerSnapshot(lane: OfficeLane): LaneBreakerSnapshot? = laneBreakers[lane]?.snapshot()
 
     private fun checkSession() {
         if (!db.isCurrentUser(user)) throw AgentError("signed_out", "The workspace has changed.")
@@ -48,24 +139,44 @@ internal class AgentWorkspace(context: Context, private val vm: ChatViewModel) {
         if (state.isStreaming) throw AgentError("busy", "Stop the current turn or wait for it to finish.")
     }
 
-    private fun status() = json(
-        "workspace" to if (vm.local) "local" else "firebase",
-        "threadId" to state.activeThreadId, "persona" to state.selectedPersona.name,
-        "provider" to vm.providerConfig.value.provider.name, "providerProblem" to vm.providerProblem(),
-        "turnId" to state.turnId, "turnStatus" to state.turnStatus, "replyId" to state.replyId,
-        "streamingText" to state.streamingText, "canRetry" to state.canRetryFailedTurn,
-        "hasError" to (state.errorMessage != null), "search" to state.searchQuery,
-    )
+    private fun status(): JSONObject {
+        val lane = activeDispatchLane
+        val base = json(
+            "workspace" to if (lane.isCompanionOffice) lane.workspaceName else if (vm.local) "local" else "firebase",
+            "lane" to lane.wireName,
+            "draftOnly" to lane.defaultDraftOnly,
+            "threadId" to state.activeThreadId, "persona" to state.selectedPersona.name,
+            "provider" to vm.providerConfig.value.provider.name, "providerProblem" to vm.providerProblem(),
+            "turnId" to state.turnId, "turnStatus" to state.turnStatus, "replyId" to state.replyId,
+            "streamingText" to state.streamingText, "canRetry" to state.canRetryFailedTurn,
+            "hasError" to (state.errorMessage != null), "search" to state.searchQuery,
+        )
+        laneBreakers[lane]?.snapshot()?.let { snap ->
+            base.put(
+                "budget",
+                json(
+                    "turnsUsed" to snap.turnsUsed,
+                    "maxTurns" to snap.maxTurns,
+                    "burstCount" to snap.burstCount,
+                    "burstLimit" to snap.burstLimit,
+                    "tripped" to snap.tripped,
+                    "tripReason" to snap.tripReason,
+                ),
+            )
+        }
+        return base
+    }
 
-    private suspend fun threads(): List<ChatThread> =
+    private suspend fun threads(lane: OfficeLane = activeDispatchLane): List<ChatThread> =
         when (val feed = vm.threadsState.first { it !is FeedState.Loading }) {
-            is FeedState.Success -> feed.data
+            is FeedState.Success -> feed.data.filter { OfficeLanePolicy.isThreadAllowedForLane(lane, it.title) }
             else -> throw AgentError("unavailable", "Unable to load threads.")
         }
 
     private suspend fun JSONObject.thread(): ChatThread {
         val id = getString("threadId")
-        return threads().firstOrNull { it.id == id && it.userId == user }
+        val lane = activeDispatchLane
+        return threads(lane).firstOrNull { it.id == id && it.userId == user }
             ?: throw AgentError("not_found", "Unknown thread.")
     }
 
@@ -180,10 +291,20 @@ internal class AgentWorkspace(context: Context, private val vm: ChatViewModel) {
             ready()
             select(if (getString("threadId") == "new") null else thread())
             checkSession()
-            if (!vm.sendMessage(prompt, attachment, choice("persona", state.selectedPersona))) {
+            val lane = activeDispatchLane
+            if (!vm.sendMessage(
+                    rawPrompt = prompt,
+                    attachment = attachment,
+                    personaOverride = choice("persona", state.selectedPersona),
+                    threadTitlePrefix = lane.threadPrefix,
+                )
+            ) {
                 throw AgentError("rejected", "Unable to start generation.")
             }
             status()
+        }
+        tool("flush_session", "Episodic Flush: stop streaming, clear ephemeral Office threads/skills/scratch cache, and reset lane budget.") {
+            flushLane(activeDispatchLane)
         }
         tool("retry", "Retry the current failed turn without duplicating its saved user message.", count("turnId", required = true)) {
             ready()
