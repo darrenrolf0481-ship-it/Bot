@@ -58,7 +58,10 @@ private fun JSONObject.decodeData(): ByteArray = try {
     invalid("Invalid base64 data.")
 }
 
-internal fun AgentTools.registerIntegrations(vm: ChatViewModel) {
+internal fun AgentTools.registerIntegrations(
+    vm: ChatViewModel,
+    laneProvider: () -> OfficeLane = { OfficeLane.ADMIN },
+) {
     tool("transcribe", "Transcribe supplied base64 audio using Gemini.",
         string("data", max = LocalAgentServer.MAX_REQUEST_BYTES), string("mimeType", max = 80)) {
         if (vm.local) invalid("Transcription requires Firebase.")
@@ -104,9 +107,14 @@ internal fun AgentTools.registerIntegrations(vm: ChatViewModel) {
 
     val prefs = vm.agentSkillPreferences
     tool("skills", "List built-in and custom skills with active IDs.") {
+        val lane = laneProvider()
         val state = prefs.stateFlow.first()
-        json("active" to JSONArray(state.activeSkillIds.toList()),
-            "skills" to JSONArray((BuiltInAgentSkills + state.customSkills).map {
+        val visibleSkills = (BuiltInAgentSkills + state.customSkills).filter {
+            OfficeLanePolicy.isSkillAllowedForLane(lane, it)
+        }
+        val visibleIds = visibleSkills.map { it.id }.toSet()
+        json("active" to JSONArray(state.activeSkillIds.filter { it in visibleIds }),
+            "skills" to JSONArray(visibleSkills.map {
                 json("id" to it.id, "name" to it.name, "summary" to it.summary, "category" to it.category.name,
                     "source" to it.sourceRepo, "instructions" to it.instructions, "custom" to it.isCustom,
                     "policy" to json(

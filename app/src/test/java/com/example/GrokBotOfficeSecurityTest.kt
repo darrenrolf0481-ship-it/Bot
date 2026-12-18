@@ -287,6 +287,26 @@ class GrokBotOfficeSecurityTest {
         assertTrue("Closed/revoked server must immediately refuse connections", closedRefused)
     }
 
+    @Test
+    fun keyInBundleFormatAndPerLaneSkillVisibilityAreIsolated() {
+        val sampleToken = "a".repeat(64)
+        assertEquals(
+            "grokbot-office://mama_office@127.0.0.1:41234?token=$sampleToken",
+            OfficeLanePolicy.formatKeyInBundle(OfficeLane.MAMA, 41234, sampleToken),
+        )
+        assertEquals(
+            "grokbot-office://seven_office@127.0.0.1:45678?token=$sampleToken",
+            OfficeLanePolicy.formatKeyInBundle(OfficeLane.SEVEN, 45678, sampleToken),
+        )
+
+        val mamaVisible = BuiltInAgentSkills.filter { OfficeLanePolicy.isSkillAllowedForLane(OfficeLane.MAMA, it) }
+        val sevenVisible = BuiltInAgentSkills.filter { OfficeLanePolicy.isSkillAllowedForLane(OfficeLane.SEVEN, it) }
+        assertTrue(mamaVisible.none { it.policy.lane == SkillLane.SEVEN })
+        assertTrue(sevenVisible.none { it.policy.lane == SkillLane.MAMA })
+        assertTrue(mamaVisible.any { it.policy.lane == SkillLane.MAMA })
+        assertTrue(sevenVisible.any { it.policy.lane == SkillLane.SEVEN })
+    }
+
     private fun sendFramedCommand(port: Int, hexToken: String, payload: JSONObject): JSONObject {
         val key = hexToken.chunked(2).map { it.toInt(16).toByte() }.toByteArray()
         fun hmac(role: String, challenge: ByteArray): ByteArray =

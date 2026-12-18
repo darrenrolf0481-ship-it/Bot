@@ -27,7 +27,7 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
     private val tools = AgentTools().apply {
         registerChat()
         registerPreferences(vm, ThemePreferences(context.applicationContext))
-        registerIntegrations(vm)
+        registerIntegrations(vm, laneProvider = { activeDispatchLane })
     }
 
     // Keep the same feeds as Compose active while the user switches to an on-device agent.

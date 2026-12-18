@@ -238,6 +238,13 @@ internal object OfficeLanePolicy {
         OfficeLane.SEVEN -> skill.policy.lane == SkillLane.SEVEN || skill.policy.lane == SkillLane.SHARED
     }
 
+    /**
+     * Formats a one-tap loopback key-in URI for pasting into Mamma-ui or 7-ui.
+     * Includes the lane wire name so the companion app can reject wrong-lane keys before connecting.
+     */
+    fun formatKeyInBundle(lane: OfficeLane, port: Int, token: String): String =
+        "grokbot-office://${lane.wireName}@127.0.0.1:$port?token=$token"
+
     fun isThreadAllowedForLane(lane: OfficeLane, threadTitle: String): Boolean {
         if (!lane.isCompanionOffice) return true
         return threadTitle.trim().startsWith(lane.threadPrefix, ignoreCase = true)

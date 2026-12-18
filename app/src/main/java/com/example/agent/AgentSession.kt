@@ -212,6 +212,7 @@ internal class AgentSession(
                 failed = adminFailed,
                 envPrefix = "GROKBOT",
                 onToggle = { if (adminJob == null) enableLane(OfficeLane.ADMIN) else disableLane(OfficeLane.ADMIN) },
+                onCopyKeyIn = null,
                 onCopyExport = { s ->
                     copyToClipboard(ctx, "Admin export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
                 },
@@ -229,6 +230,13 @@ internal class AgentSession(
                 failed = mamaFailed,
                 envPrefix = "MAMA_OFFICE",
                 onToggle = { if (mamaJob == null) enableLane(OfficeLane.MAMA) else disableLane(OfficeLane.MAMA) },
+                onCopyKeyIn = { s ->
+                    copyToClipboard(
+                        ctx,
+                        "Mama Office key-in",
+                        OfficeLanePolicy.formatKeyInBundle(OfficeLane.MAMA, s.port, s.token),
+                    )
+                },
                 onCopyExport = { s ->
                     copyToClipboard(ctx, "Mama Office export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
                 },
@@ -244,6 +252,13 @@ internal class AgentSession(
                 failed = sevenFailed,
                 envPrefix = "SEVEN_OFFICE",
                 onToggle = { if (sevenJob == null) enableLane(OfficeLane.SEVEN) else disableLane(OfficeLane.SEVEN) },
+                onCopyKeyIn = { s ->
+                    copyToClipboard(
+                        ctx,
+                        "Seven Office key-in",
+                        OfficeLanePolicy.formatKeyInBundle(OfficeLane.SEVEN, s.port, s.token),
+                    )
+                },
                 onCopyExport = { s ->
                     copyToClipboard(ctx, "Seven Office export", "export GROKBOT_PORT=${s.port} GROKBOT_TOKEN=${s.token}")
                 },
@@ -269,6 +284,7 @@ internal class AgentSession(
         failed: Boolean,
         envPrefix: String,
         onToggle: () -> Unit,
+        onCopyKeyIn: ((LocalAgentServer) -> Unit)?,
         onCopyExport: (LocalAgentServer) -> Unit,
         onFlush: (() -> Unit)?,
     ) {
@@ -307,8 +323,15 @@ internal class AgentSession(
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                     }
-                    OutlinedButton(onClick = { onCopyExport(server) }) {
-                        Text("Copy export command")
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (onCopyKeyIn != null) {
+                            OutlinedButton(onClick = { onCopyKeyIn(server) }) {
+                                Text("Copy Key-In")
+                            }
+                        }
+                        OutlinedButton(onClick = { onCopyExport(server) }) {
+                            Text("Copy Export")
+                        }
                     }
                 }
                 if (failed) {
