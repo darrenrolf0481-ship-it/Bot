@@ -5,6 +5,7 @@ import com.example.agent.LocalAgentServer
 import com.example.agent.OfficeAuditLogger
 import com.example.agent.OfficeLane
 import com.example.agent.OfficeLaneBreaker
+import com.example.agent.OfficeLaneKeepAliveService
 import com.example.agent.OfficeLanePolicy
 import com.example.model.BuiltInAgentSkills
 import com.example.model.MAX_SKILL_MARKDOWN_LINES
@@ -305,6 +306,12 @@ class GrokBotOfficeSecurityTest {
         assertTrue(sevenVisible.none { it.policy.lane == SkillLane.MAMA })
         assertTrue(mamaVisible.any { it.policy.lane == SkillLane.MAMA })
         assertTrue(sevenVisible.any { it.policy.lane == SkillLane.SEVEN })
+
+        assertEquals(
+            "Mama Office, Seven Office",
+            OfficeLaneKeepAliveService.formatActiveSummary(listOf(OfficeLane.MAMA, OfficeLane.SEVEN)),
+        )
+        assertEquals("", OfficeLaneKeepAliveService.formatActiveSummary(emptyList()))
     }
 
     private fun sendFramedCommand(port: Int, hexToken: String, payload: JSONObject): JSONObject {

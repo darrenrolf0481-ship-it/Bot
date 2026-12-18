@@ -93,7 +93,26 @@ internal class AgentSession(
         return created
     }
 
+    private fun activeLanesList(): List<OfficeLane> = buildList {
+        if (adminJob != null) add(OfficeLane.ADMIN)
+        if (mamaJob != null) add(OfficeLane.MAMA)
+        if (sevenJob != null) add(OfficeLane.SEVEN)
+    }
+
+    private fun syncKeepAliveService() {
+        val active = activeLanesList()
+        if (active.isEmpty()) {
+            OfficeLaneKeepAliveService.registerRevokeCallback(null)
+        } else {
+            OfficeLaneKeepAliveService.registerRevokeCallback {
+                scope.launch(Dispatchers.Main.immediate) { disableAll() }
+            }
+        }
+        OfficeLaneKeepAliveService.syncActiveLanes(context, active)
+    }
+
     private fun cleanupWorkspaceIfIdle() {
+        syncKeepAliveService()
         if (adminJob == null && mamaJob == null && sevenJob == null) {
             workspaceFeedsJob?.cancel()
             workspaceFeedsJob = null
@@ -137,6 +156,7 @@ internal class AgentSession(
             OfficeLane.MAMA -> mamaJob = job
             OfficeLane.SEVEN -> sevenJob = job
         }
+        syncKeepAliveService()
     }
 
     fun disableLane(lane: OfficeLane) {

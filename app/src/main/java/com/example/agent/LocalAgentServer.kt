@@ -20,7 +20,7 @@ internal class LocalAgentServer : Closeable {
     private val random = SecureRandom()
     private val key = ByteArray(32).also(random::nextBytes)
     val token = key.joinToString("") { "%02x".format(it) }
-    private val listener = ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"))
+    private val listener = ServerSocket(0, 16, InetAddress.getByName("127.0.0.1"))
     val port = listener.localPort
     private val clients = ConcurrentHashMap.newKeySet<Socket>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -30,7 +30,7 @@ internal class LocalAgentServer : Closeable {
             try {
                 while (isActive) {
                     val client = listener.accept()
-                    if (clients.size >= 4) {
+                    if (clients.size >= 8) {
                         client.close()
                         continue
                     }
