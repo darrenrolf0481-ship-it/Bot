@@ -171,10 +171,15 @@ internal object OfficeLanePolicy {
         "activate_skills",
         "flush_session",
         "github",
+        "notepad_list",
+        "notepad_read",
+        "notepad_post",
     )
 
     val MUTATING_OR_ADMIN_ONLY_TOOLS: Set<String> = setOf(
         "delete",
+        "notepad_delete",
+        "notepad_clear",
         "append",
         "pin",
         "rename",
@@ -320,17 +325,23 @@ internal object OfficeLanePolicy {
         }
 
         // 4. Zero-Relay Guard across prompt / attachment / query / repo arguments
-        val textFieldsToInspect = listOf("prompt", "text", "name", "query", "repo", "path")
-        for (field in textFieldsToInspect) {
-            val value = arguments.optString(field, "")
-            if (containsCrossLaneReference(lane, value)) {
-                throw AgentError(
-                    "cross_lane_blocked",
-                    "Zero-Relay Guard: ${lane.displayName} rejected cross-companion reference in '$field'.",
-                )
+        // Exempt governed Shared Notepad tools (notepad_post/list/read) which intentionally address the sister
+        // and enforce their own plain-text + injection sanitization in OfficeNotepadStore.
+        if (toolName !in SHARED_NOTEPAD_TOOLS) {
+            val textFieldsToInspect = listOf("prompt", "text", "name", "query", "repo", "path")
+            for (field in textFieldsToInspect) {
+                val value = arguments.optString(field, "")
+                if (containsCrossLaneReference(lane, value)) {
+                    throw AgentError(
+                        "cross_lane_blocked",
+                        "Zero-Relay Guard: ${lane.displayName} rejected cross-companion reference in '$field'.",
+                    )
+                }
             }
         }
     }
+
+    private val SHARED_NOTEPAD_TOOLS = setOf("notepad_list", "notepad_read", "notepad_post")
 }
 
 /**

@@ -17,11 +17,13 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -37,6 +39,7 @@ import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.Closeable
+import java.io.File
 import java.io.IOException
 import java.util.WeakHashMap
 
@@ -291,6 +294,159 @@ internal class AgentSession(
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.primary,
                 )
+            }
+
+            HorizontalDivider()
+            SisterNotepadPanel(ctx = ctx)
+        }
+    }
+
+    @Composable
+    private fun SisterNotepadPanel(ctx: Context) {
+        val store = remember(ctx) {
+            OfficeNotepadStore(File(ctx.applicationContext.filesDir, OfficeNotepadStore.FILE_NAME))
+        }
+        var notes by remember { mutableStateOf(store.listNotes()) }
+        var draftTitle by remember { mutableStateOf("") }
+        var draftBody by remember { mutableStateOf("") }
+        var notepadNotice by remember { mutableStateOf("") }
+
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(
+                modifier = Modifier.padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Sister Notepad (Mama ↔ Seven)",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "Plain-text shared corkboard inside GrokBot. Mama and Seven can read & post here while keeping private vaults/threads strictly isolated. Only Darren can delete or clear notes.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                OutlinedTextField(
+                    value = draftTitle,
+                    onValueChange = { draftTitle = it.take(OfficeNotepadStore.MAX_TITLE_CHARS) },
+                    label = { Text("Note title (optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = draftBody,
+                    onValueChange = { draftBody = it.take(OfficeNotepadStore.MAX_BODY_CHARS) },
+                    label = { Text("Leave a note as Darren") },
+                    maxLines = 4,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            runCatching {
+                                store.postNote(OfficeLane.ADMIN, draftTitle, draftBody, "Both")
+                            }.onSuccess {
+                                draftTitle = ""
+                                draftBody = ""
+                                notes = store.listNotes()
+                                notepadNotice = "Posted note (${it.id})."
+                            }.onFailure {
+                                notepadNotice = it.message ?: "Could not post note."
+                            }
+                        },
+                        enabled = draftBody.isNotBlank(),
+                    ) {
+                        Text("Post Note")
+                    }
+                    OutlinedButton(onClick = {
+                        notes = store.listNotes()
+                        notepadNotice = "Refreshed (${notes.size} note(s))."
+                    }) {
+                        Text("Refresh")
+                    }
+                    if (notes.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val removed = store.clearAll()
+                                notes = emptyList()
+                                notepadNotice = "Cleared $removed note(s)."
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        ) {
+                            Text("Clear All")
+                        }
+                    }
+                }
+
+                if (notepadNotice.isNotBlank()) {
+                    Text(
+                        text = notepadNotice,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                if (notes.isEmpty()) {
+                    Text(
+                        text = "No notes posted yet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    notes.take(15).forEach { note ->
+                        Surface(
+                            shape = MaterialTheme.shapes.small,
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = "${note.author} → ${note.recipient} · ${note.title}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                                SelectionContainer {
+                                    Text(
+                                        text = note.body,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Text(
+                                        text = note.createdAtUtc.take(19).replace('T', ' '),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    OutlinedButton(
+                                        onClick = {
+                                            store.deleteNote(note.id)
+                                            notes = store.listNotes()
+                                            notepadNotice = "Deleted ${note.id}."
+                                        },
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            contentColor = MaterialTheme.colorScheme.error,
+                                        ),
+                                    ) {
+                                        Text("Delete")
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     }

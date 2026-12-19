@@ -19,6 +19,7 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
     private val state get() = vm.uiState.value
     private val lock = Mutex()
     private val auditDir = File(context.applicationContext.filesDir, "office_logs")
+    private val notepadStore = OfficeNotepadStore(File(context.applicationContext.filesDir, OfficeNotepadStore.FILE_NAME))
     private val laneBreakers = mapOf(
         OfficeLane.MAMA to OfficeLaneBreaker(defaultMaxTurns = OfficeLane.MAMA.defaultMaxTurns),
         OfficeLane.SEVEN to OfficeLaneBreaker(defaultMaxTurns = OfficeLane.SEVEN.defaultMaxTurns),
@@ -26,6 +27,7 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
     private var activeDispatchLane: OfficeLane = OfficeLane.ADMIN
     private val tools = AgentTools().apply {
         registerChat()
+        registerNotepad()
         registerPreferences(vm, ThemePreferences(context.applicationContext))
         registerIntegrations(vm, laneProvider = { activeDispatchLane })
     }
@@ -348,6 +350,63 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
                     "input" to it.inputTokens, "output" to it.outputTokens, "thoughts" to it.thoughtsTokens,
                     "estimatedCostUsd" to it.estimatedCostUsd, "exact" to it.isExactFromApi)
             }))
+        }
+    }
+
+    private fun AgentTools.registerNotepad() {
+        tool(
+            "notepad_list",
+            "List notes on the shared GrokBot Sister Notepad (Mama <-> Seven <-> Darren).",
+            count("limit", 1, OfficeNotepadStore.MAX_NOTES),
+        ) {
+            val limit = optInt("limit", 20)
+            val notes = notepadStore.listNotes(limit)
+            json(
+                "count" to notes.size,
+                "notes" to JSONArray(notes.map { it.toJson() }),
+            )
+        }
+        tool(
+            "notepad_read",
+            "Read a specific note from the shared GrokBot Sister Notepad by ID.",
+            string("id", max = 64),
+        ) {
+            val note = notepadStore.getNote(getString("id"))
+                ?: throw AgentError("not_found", "Unknown notepad note ID.")
+            note.toJson()
+        }
+        tool(
+            "notepad_post",
+            "Post a plain-text note to the shared GrokBot Sister Notepad. Author is bound to your Office lane.",
+            string("title", required = false, max = OfficeNotepadStore.MAX_TITLE_CHARS),
+            string("body", required = true, max = OfficeNotepadStore.MAX_BODY_CHARS),
+            string("recipient", required = false, max = 32),
+        ) {
+            val posted = notepadStore.postNote(
+                lane = activeDispatchLane,
+                rawTitle = optString("title"),
+                rawBody = getString("body"),
+                rawRecipient = optString("recipient"),
+            )
+            posted.toJson()
+        }
+        tool(
+            "notepad_delete",
+            "Admin-only: delete a single note from the shared Sister Notepad.",
+            string("id", max = 64),
+        ) {
+            val deleted = notepadStore.deleteNote(getString("id"))
+            if (!deleted) throw AgentError("not_found", "Unknown notepad note ID.")
+            json("deleted" to getString("id"))
+        }
+        tool(
+            "notepad_clear",
+            "Admin-only: clear all notes from the shared Sister Notepad. Requires confirm=true.",
+            flag("confirm"),
+        ) {
+            if (!getBoolean("confirm")) invalid("Clearing notepad requires confirm=true.")
+            val removed = notepadStore.clearAll()
+            json("cleared" to removed)
         }
     }
 }
