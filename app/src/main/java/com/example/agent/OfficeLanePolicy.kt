@@ -230,9 +230,10 @@ internal object OfficeLanePolicy {
                 it.policy.allowedTools.isNotEmpty()
         }
         if (laneSkillsWithAllowlist.isNotEmpty()) {
-            // Take union of active skills' declared tools, then intersect with lane's safe draft-only ceiling.
+            // Take union of active skills' declared tools + safe lifecycle & Sister Notepad tools,
+            // then intersect with lane's safe draft-only ceiling.
             val skillDeclared = laneSkillsWithAllowlist.flatMap { it.policy.allowedTools }.toSet()
-            allowed = (allowed intersect (skillDeclared + OfficeLaneBreaker.ALWAYS_SAFE_LIFECYCLE_TOOLS))
+            allowed = (allowed intersect (skillDeclared + OfficeLaneBreaker.ALWAYS_SAFE_LIFECYCLE_TOOLS + SHARED_NOTEPAD_TOOLS))
         }
         return allowed
     }

@@ -340,13 +340,39 @@ class GrokBotOfficeSecurityTest {
         }.isFailure
         assertTrue("Notepad must block script/prompt-override injections", injectionBlocked)
 
-        // 4. Policy allows notepad_post/list/read for companions (even mentioning sister's name),
-        //    blocks notepad_delete/clear for companions, and STILL enforces Zero-Relay Guard on send!
+        // 4. Policy allows notepad_list/read/post for companions EVEN WHEN all 4 Mama skills (or Seven skills)
+        //    are active, blocks notepad_delete/clear for companions, and STILL enforces Zero-Relay Guard on send!
+        val activeMamaFour = BuiltInAgentSkills.filter {
+            it.policy.lane == SkillLane.MAMA && !it.id.contains("bridge")
+        }
+        assertTrue("Expected Mama's 4 non-bridge skills", activeMamaFour.size == 4)
+        OfficeLanePolicy.validateDispatch(
+            lane = OfficeLane.MAMA,
+            toolName = "notepad_list",
+            arguments = JSONObject(),
+            activeSkills = activeMamaFour,
+            allSkills = BuiltInAgentSkills,
+        )
+        OfficeLanePolicy.validateDispatch(
+            lane = OfficeLane.MAMA,
+            toolName = "notepad_read",
+            arguments = JSONObject().put("id", fromMama.id),
+            activeSkills = activeMamaFour,
+            allSkills = BuiltInAgentSkills,
+        )
         OfficeLanePolicy.validateDispatch(
             lane = OfficeLane.MAMA,
             toolName = "notepad_post",
             arguments = JSONObject().put("title", "For Seven").put("body", "Hi Seven!"),
-            activeSkills = emptyList(),
+            activeSkills = activeMamaFour,
+            allSkills = BuiltInAgentSkills,
+        )
+        val activeSevenSkills = BuiltInAgentSkills.filter { it.policy.lane == SkillLane.SEVEN }
+        OfficeLanePolicy.validateDispatch(
+            lane = OfficeLane.SEVEN,
+            toolName = "notepad_post",
+            arguments = JSONObject().put("title", "For Mama").put("body", "Hi Mama!"),
+            activeSkills = activeSevenSkills,
             allSkills = BuiltInAgentSkills,
         )
         val companionDeleteBlocked = runCatching {
