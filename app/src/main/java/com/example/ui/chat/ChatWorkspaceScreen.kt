@@ -1,6 +1,7 @@
 package com.example.ui.chat
 
 import android.Manifest
+import android.app.Application
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -130,7 +131,6 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.lifecycle.ViewModelProvider.AndroidViewModelFactory.Companion.APPLICATION_KEY
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -168,6 +168,7 @@ import com.example.model.MessageRole
 import com.example.model.QuickPrompt
 import com.example.model.TokenUsageEstimator
 import com.example.data.LocalChatStore
+import com.example.agent.OfficeProcessHost
 import com.example.agent.rememberAgentSession
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -182,20 +183,22 @@ fun ChatWorkspaceRoute(
     onSelectTheme: (ThemeMode) -> Unit,
     onSignOut: () -> Unit,
 ) {
+    val app = LocalContext.current.applicationContext as Application
+    val workspaceOwner = remember(currentUserId, local) {
+        OfficeProcessHost.viewModelStoreOwnerFor(currentUserId, local)
+    }
     val chatViewModel: ChatViewModel = viewModel(
+        viewModelStoreOwner = workspaceOwner,
         key = currentUserId,
         factory = viewModelFactory {
             initializer {
-                val app = checkNotNull(this[APPLICATION_KEY]) {
-                    "APPLICATION_KEY missing from CreationExtras"
-                }
                 ChatViewModel(
                     repository = if (local) LocalChatStore(app) else ChatRepository(app),
                     aiService = GrokAiService(),
-                    providerPreferences = AiProviderPreferences(app.applicationContext),
-                    neuralMemoryPreferences = NeuralMemoryPreferences(app.applicationContext),
-                    agentSkillPreferences = AgentSkillPreferences(app.applicationContext),
-                    avatarPreferences = AvatarPreferences(app.applicationContext),
+                    providerPreferences = AiProviderPreferences(app),
+                    neuralMemoryPreferences = NeuralMemoryPreferences(app),
+                    agentSkillPreferences = AgentSkillPreferences(app),
+                    avatarPreferences = AvatarPreferences(app),
                     currentUserId = currentUserId,
                     userDisplayName = userDisplayName,
                 )

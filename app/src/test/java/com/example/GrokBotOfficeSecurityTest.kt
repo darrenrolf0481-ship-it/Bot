@@ -313,6 +313,26 @@ class GrokBotOfficeSecurityTest {
             OfficeLaneKeepAliveService.formatActiveSummary(listOf(OfficeLane.MAMA, OfficeLane.SEVEN)),
         )
         assertEquals("", OfficeLaneKeepAliveService.formatActiveSummary(emptyList()))
+        assertEquals(
+            "OFF · Closes on exit",
+            OfficeLaneKeepAliveService.formatStatusLabel(emptyList(), alwaysOn = false, running = false),
+        )
+        assertEquals(
+            "ON-DEMAND · Mama Office",
+            OfficeLaneKeepAliveService.formatStatusLabel(listOf(OfficeLane.MAMA), alwaysOn = false, running = true),
+        )
+        assertEquals(
+            "ACTIVE · Always-On Standby",
+            OfficeLaneKeepAliveService.formatStatusLabel(emptyList(), alwaysOn = true, running = true),
+        )
+        assertEquals(
+            "ACTIVE · Always-On (Mama Office, Seven Office)",
+            OfficeLaneKeepAliveService.formatStatusLabel(
+                listOf(OfficeLane.MAMA, OfficeLane.SEVEN),
+                alwaysOn = true,
+                running = true,
+            ),
+        )
     }
 
     @Test

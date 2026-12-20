@@ -1,5 +1,6 @@
 package com.example.agent
 
+import android.os.PowerManager
 import kotlinx.coroutines.*
 import org.json.JSONObject
 import java.io.Closeable
@@ -16,7 +17,9 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 /** One authenticated command per connection. The session lives only in the signed-in workspace. */
-internal class LocalAgentServer : Closeable {
+internal class LocalAgentServer(
+    private val powerManager: PowerManager? = null,
+) : Closeable {
     private val random = SecureRandom()
     private val key = ByteArray(32).also(random::nextBytes)
     val token = key.joinToString("") { "%02x".format(it) }
@@ -73,24 +76,38 @@ internal class LocalAgentServer : Closeable {
         val size = input.readInt()
         if (size !in 1..MAX_REQUEST_BYTES) return
         val bytes = ByteArray(size).also(input::readFully)
-        val result = try {
-            val request = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
-            val response = withTimeout(90_000) { dispatch(request) }
-            JSONObject().put("ok", true).put("result", response)
-        } catch (_: TimeoutCancellationException) {
-            errorResponse("timeout", "Check status before retrying. A write may have committed.")
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: AgentError) {
-            errorResponse(e.code, e.message)
-        } catch (_: org.json.JSONException) {
-            errorResponse("invalid_request", "Expected a JSON command object.")
-        } catch (_: Exception) {
-            // Provider exceptions can contain credentials or request bodies.
-            errorResponse("failed", "Operation failed. Check connectivity and app settings.")
+        // Acquire a short bounded partial WakeLock only after mutual HMAC succeeds so overnight
+        // companion tasks finish cleanly without letting the CPU sleep mid-request.
+        val wakeLock = runCatching {
+            powerManager?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, WAKE_LOCK_TAG)?.apply {
+                setReferenceCounted(false)
+                acquire(REQUEST_WAKE_LOCK_TIMEOUT_MS)
+            }
+        }.getOrNull()
+        try {
+            val result = try {
+                val request = JSONObject(bytes.decodeToString(throwOnInvalidSequence = true))
+                val response = withTimeout(90_000) { dispatch(request) }
+                JSONObject().put("ok", true).put("result", response)
+            } catch (_: TimeoutCancellationException) {
+                errorResponse("timeout", "Check status before retrying. A write may have committed.")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: AgentError) {
+                errorResponse(e.code, e.message)
+            } catch (_: org.json.JSONException) {
+                errorResponse("invalid_request", "Expected a JSON command object.")
+            } catch (_: Exception) {
+                // Provider exceptions can contain credentials or request bodies.
+                errorResponse("failed", "Operation failed. Check connectivity and app settings.")
+            }
+            currentCoroutineContext().ensureActive()
+            output.write(result.toString().toByteArray())
+        } finally {
+            runCatching {
+                if (wakeLock?.isHeld == true) wakeLock.release()
+            }
         }
-        currentCoroutineContext().ensureActive()
-        output.write(result.toString().toByteArray())
     }
 
     override fun close() {
@@ -104,6 +121,8 @@ internal class LocalAgentServer : Closeable {
 
     companion object {
         const val MAX_REQUEST_BYTES = 12 * 1024 * 1024
+        private const val WAKE_LOCK_TAG = "GrokBot:OfficeRequest"
+        private const val REQUEST_WAKE_LOCK_TIMEOUT_MS = 100_000L
     }
 }
 

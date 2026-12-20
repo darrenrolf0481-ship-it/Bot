@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import androidx.credentials.CredentialManager
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.agent.OfficeProcessHost
 import com.example.auth.AuthScreen
 import com.example.auth.signOut
 import com.example.core.ThemeMode
@@ -41,6 +42,13 @@ class MainActivity : ComponentActivity() {
         setContent {
             GrokBotAppRoot()
         }
+    }
+
+    override fun onDestroy() {
+        if (!isChangingConfigurations) {
+            OfficeProcessHost.onMainActivityDestroyed(applicationContext)
+        }
+        super.onDestroy()
     }
 }
 
@@ -96,6 +104,7 @@ private fun GrokBotAppRoot() {
                         scope.launch { themePreferences.setThemeMode(mode) }
                     },
                     onSignOut = {
+                        OfficeProcessHost.clearAll(context)
                         signOut(
                             credentialManager = credentialManager,
                             scope = scope,
