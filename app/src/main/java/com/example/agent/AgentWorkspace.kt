@@ -19,6 +19,7 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
     private val state get() = vm.uiState.value
     private val lock = Mutex()
     private val auditDir = File(context.applicationContext.filesDir, "office_logs")
+    private val reviewScratch = ReviewScratch()
     private val notepadStore = OfficeNotepadStore(File(context.applicationContext.filesDir, OfficeNotepadStore.FILE_NAME))
     private val laneBreakers = mapOf(
         OfficeLane.MAMA to OfficeLaneBreaker(defaultMaxTurns = OfficeLane.MAMA.defaultMaxTurns),
@@ -96,6 +97,7 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
      */
     suspend fun flushLane(lane: OfficeLane): JSONObject = withContext(Dispatchers.Main.immediate) {
         checkSession()
+        reviewScratch.flush(lane)
         vm.flushOfficeScratchState()
         var flushedThreads = 0
         if (lane.isCompanionOffice) {
@@ -355,15 +357,28 @@ internal class AgentWorkspace(private val context: Context, private val vm: Chat
 
     private fun AgentTools.registerNotepad() {
         tool(
+            "review_scratch", "Private RAM scratch by exact owner/repo. Cleared on lane flush or process exit.",
+            string("repo", max = 200), string("operation", max = 8),
+            string("id", required = false, max = 64), string("body", required = false, max = 14000),
+        ) {
+            reviewScratch.access(activeDispatchLane, getString("repo"), getString("operation"), optString("id"), optString("body"))
+        }
+        tool(
             "notepad_list",
             "List notes on the shared GrokBot Sister Notepad (Mama <-> Seven <-> Darren).",
-            count("limit", 1, OfficeNotepadStore.MAX_NOTES),
+            count("limit", 1, 50), count("offset", 0, OfficeNotepadStore.MAX_NOTES),
         ) {
             val limit = optInt("limit", 20)
-            val notes = notepadStore.listNotes(limit)
+            val offset = optInt("offset", 0)
+            val all = notepadStore.listNotes()
+            val notes = all.drop(offset).take(limit)
             json(
                 "count" to notes.size,
-                "notes" to JSONArray(notes.map { it.toJson() }),
+                "nextOffset" to (if (offset + notes.size < all.size) offset + notes.size else -1),
+                "notes" to JSONArray(notes.map { note ->
+                    note.toJson().put("body", if (note.body.length > 120) note.body.take(120) + "… [read by ID]" else note.body)
+                        .put("length", note.body.length)
+                }),
             )
         }
         tool(
