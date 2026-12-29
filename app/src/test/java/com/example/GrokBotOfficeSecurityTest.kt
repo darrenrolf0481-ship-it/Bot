@@ -34,6 +34,32 @@ import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
 
 class GrokBotOfficeSecurityTest {
+    @Test fun reviewScratchIsLaneAndRepoPrivateAndFlushLeavesSharedNotes() {
+        val scratch = com.example.agent.ReviewScratch()
+        val a = OfficeLane.MAMA
+        val b = OfficeLane.SEVEN
+        val repo = "owner/Mamma-ui"
+        val other = "owner/7-ui"
+        val id = scratch.access(a, repo, "save", "", "private work").getString("id")
+        val second = scratch.access(b, repo, "save", "", "other lane").getString("id")
+        assertEquals("private work", scratch.access(a, repo, "read", id, "").getString("body"))
+        assertTrue(runCatching { scratch.access(b, repo, "read", id, "") }.isFailure)
+        assertTrue(runCatching { scratch.access(a, other, "read", id, "") }.isFailure)
+        val file = java.io.File.createTempFile("review-shared", ".json")
+        try {
+            val notes = OfficeNotepadStore(file)
+            val text = "x".repeat(12000)
+            val note = notes.postNote(a, "Verified", text)
+            assertTrue(runCatching { notes.postNote(b, "Overflow", text + "x") }.isFailure)
+            repeat(51) { notes.postNote(b, "Follow-up", "Re: ${note.id}") }
+            scratch.flush(a)
+            assertTrue(runCatching { scratch.access(a, repo, "read", id, "") }.isFailure)
+            assertEquals("other lane", scratch.access(b, repo, "read", second, "").getString("body"))
+            assertEquals(text, OfficeNotepadStore(file).getNote(note.id)?.body)
+            assertEquals(52, notes.listNotes().size)
+        } finally { file.delete() }
+    }
+
 
     private fun resolveSkillsRoot(): File {
         val candidates = listOf(
