@@ -171,6 +171,7 @@ internal object OfficeLanePolicy {
         "activate_skills",
         "flush_session",
         "github",
+        "review_scratch",
         "notepad_list",
         "notepad_read",
         "notepad_post",
@@ -233,7 +234,7 @@ internal object OfficeLanePolicy {
             // Take union of active skills' declared tools + safe lifecycle & Sister Notepad tools,
             // then intersect with lane's safe draft-only ceiling.
             val skillDeclared = laneSkillsWithAllowlist.flatMap { it.policy.allowedTools }.toSet()
-            allowed = (allowed intersect (skillDeclared + OfficeLaneBreaker.ALWAYS_SAFE_LIFECYCLE_TOOLS + SHARED_NOTEPAD_TOOLS))
+            allowed = (allowed intersect (skillDeclared + OfficeLaneBreaker.ALWAYS_SAFE_LIFECYCLE_TOOLS + SHARED_NOTEPAD_TOOLS + "review_scratch"))
         }
         return allowed
     }
