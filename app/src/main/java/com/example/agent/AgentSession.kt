@@ -564,6 +564,7 @@ internal class AgentSession(
             OfficeNotepadStore(File(ctx.applicationContext.filesDir, OfficeNotepadStore.FILE_NAME))
         }
         var notes by remember { mutableStateOf(store.listNotes()) }
+        var page by remember { mutableStateOf(0) }
         var draftTitle by remember { mutableStateOf("") }
         var draftBody by remember { mutableStateOf("") }
         var notepadNotice by remember { mutableStateOf("") }
@@ -599,7 +600,9 @@ internal class AgentSession(
                 )
                 OutlinedTextField(
                     value = draftBody,
-                    onValueChange = { draftBody = it.take(OfficeNotepadStore.MAX_BODY_CHARS) },
+                    onValueChange = { draftBody = it },
+                    supportingText = { Text("${draftBody.length} / ${OfficeNotepadStore.MAX_BODY_CHARS} characters") },
+                    isError = draftBody.length > OfficeNotepadStore.MAX_BODY_CHARS,
                     label = { Text("Leave a note as Darren") },
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth(),
@@ -611,6 +614,7 @@ internal class AgentSession(
                                 store.postNote(OfficeLane.ADMIN, draftTitle, draftBody, "Both")
                             }.onSuccess {
                                 draftTitle = ""
+                                page = 0
                                 draftBody = ""
                                 notes = store.listNotes()
                                 notepadNotice = "Posted note (${it.id})."
@@ -618,7 +622,7 @@ internal class AgentSession(
                                 notepadNotice = it.message ?: "Could not post note."
                             }
                         },
-                        enabled = draftBody.isNotBlank(),
+                        enabled = draftBody.isNotBlank() && draftBody.length <= OfficeNotepadStore.MAX_BODY_CHARS,
                     ) {
                         Text("Post Note")
                     }
@@ -657,7 +661,14 @@ internal class AgentSession(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 } else {
-                    notes.take(15).forEach { note ->
+                    val lastPage = (notes.size - 1).coerceAtLeast(0) / 10
+                    val currentPage = page.coerceIn(0, lastPage)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedButton(onClick = { page = currentPage - 1 }, enabled = currentPage > 0) { Text("Newer") }
+                        Text("${currentPage + 1} / ${lastPage + 1}")
+                        OutlinedButton(onClick = { page = currentPage + 1 }, enabled = currentPage < lastPage) { Text("Older") }
+                    }
+                    notes.drop(currentPage * 10).take(10).forEach { note ->
                         Surface(
                             shape = MaterialTheme.shapes.small,
                             color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),

@@ -73,6 +73,9 @@ internal class OfficeNotepadStore(private val file: File) {
         rawRecipient: String = "",
     ): OfficeNote {
         val cleanTitle = sanitizePlainText(rawTitle, MAX_TITLE_CHARS).ifBlank { "Note from ${authorFor(lane)}" }
+        if (rawBody.trim().length > MAX_BODY_CHARS) {
+            throw AgentError("invalid_arguments", "Note exceeds $MAX_BODY_CHARS characters. Shorten it or split into titled parts.")
+        }
         val cleanBody = sanitizePlainText(rawBody, MAX_BODY_CHARS)
         if (cleanBody.isBlank()) {
             throw AgentError("invalid_arguments", "Notepad note body cannot be empty.")
@@ -90,30 +93,33 @@ internal class OfficeNotepadStore(private val file: File) {
             body = cleanBody,
             createdAtUtc = Instant.now().toString(),
         )
-        val updated = (loadAll() + note).takeLast(MAX_NOTES)
-        saveAll(updated)
+        synchronized(fileLock) {
+            val current = loadAll(strict = true)
+            if (current.size >= MAX_NOTES) throw AgentError("full", "Notepad full. No notes removed. Ask Darren to archive or remove notes.")
+            saveAll(current + note)
+        }
         return note
     }
 
     @Synchronized
-    fun deleteNote(id: String): Boolean {
+    fun deleteNote(id: String): Boolean = synchronized(fileLock) {
         val cleanId = id.trim()
         if (cleanId.isEmpty()) return false
-        val current = loadAll()
+        val current = loadAll(strict = true)
         val remaining = current.filterNot { it.id == cleanId }
         if (remaining.size == current.size) return false
         saveAll(remaining)
-        return true
+        true
     }
 
     @Synchronized
-    fun clearAll(): Int {
+    fun clearAll(): Int = synchronized(fileLock) {
         val current = loadAll()
         saveAll(emptyList())
-        return current.size
+        current.size
     }
 
-    private fun loadAll(): List<OfficeNote> {
+    private fun loadAll(strict: Boolean = false): List<OfficeNote> {
         if (!file.exists()) return emptyList()
         return runCatching {
             val raw = file.readText(Charsets.UTF_8).trim()
@@ -121,27 +127,43 @@ internal class OfficeNotepadStore(private val file: File) {
             val arr = JSONArray(raw)
             buildList {
                 for (i in 0 until arr.length()) {
-                    arr.optJSONObject(i)?.let { OfficeNote.fromJson(it) }?.let(::add)
+                    val entry = arr.optJSONObject(i)?.let { OfficeNote.fromJson(it) }
+                    if (strict && entry == null) error("Unreadable note")
+                    if (entry != null) add(entry)
                 }
             }
-        }.getOrDefault(emptyList())
+        }.getOrElse {
+            if (strict) throw AgentError("storage_error", "Could not read notepad safely. No changes made.")
+            emptyList()
+        }
     }
 
     private fun saveAll(notes: List<OfficeNote>) {
         file.parentFile?.let { if (!it.exists()) it.mkdirs() }
         val arr = JSONArray()
         notes.forEach { arr.put(it.toJson()) }
-        file.writeText(arr.toString(), Charsets.UTF_8)
+        val temp = File(file.parentFile, file.name + ".pending")
+        try {
+            temp.outputStream().use { out ->
+                out.write(arr.toString().toByteArray(Charsets.UTF_8))
+                out.fd.sync()
+            }
+            Files.move(temp.toPath(), file.toPath(), java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        } finally {
+            temp.delete()
+        }
         runCatching {
             Files.setPosixFilePermissions(file.toPath(), PosixFilePermissions.fromString("rw-------"))
         }
     }
 
     companion object {
+        private val fileLock = Any()
         const val FILE_NAME = "office_notepad.json"
-        const val MAX_NOTES = 50
+        const val MAX_NOTES = 250
         const val MAX_TITLE_CHARS = 80
-        const val MAX_BODY_CHARS = 2_000
+        const val MAX_BODY_CHARS = 12_000
 
         private val BLOCKED_INJECTION_PATTERNS = listOf(
             Regex("<\\s*script\\b", RegexOption.IGNORE_CASE),
@@ -189,5 +211,41 @@ internal class OfficeNotepadStore(private val file: File) {
             }
             return null
         }
+    }
+}
+
+/** Disposable, non-executable text. Separate bounded buckets, no disk or memory-vault writes. */
+internal class ReviewScratch {
+    private val buckets = mutableMapOf<OfficeLane, MutableMap<String, LinkedHashMap<String, String>>>()
+
+    @Synchronized fun flush(lane: OfficeLane) { buckets.remove(lane) }
+
+    @Synchronized fun access(lane: OfficeLane, repo: String, operation: String, id: String, body: String): JSONObject {
+        if (!lane.isCompanionOffice || !Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+").matches(repo) ||
+            repo.split('/').any { it == "." || it == ".." }) throw AgentError("invalid_arguments", "Use an exact owner/repo.")
+        val folders = buckets.getOrPut(lane) { mutableMapOf() }
+        val key = repo.lowercase(java.util.Locale.ROOT)
+        val result = JSONObject().put("repo", repo).put("private", true).put("ephemeral", true)
+        when (operation) {
+            "save" -> {
+                if (body.isBlank() || body.length > 14000) throw AgentError("invalid_arguments", "Use 1-14000 characters.")
+                if (key !in folders && folders.size >= 8) throw AgentError("full", "Eight scratch folders in use. Flush the session to reset.")
+                val entries = folders.getOrPut(key) { linkedMapOf() }
+                var removed = 0
+                while (entries.size >= 64 || entries.values.sumOf { it.length } + body.length > 512000) {
+                    entries.remove(entries.keys.first())
+                    removed++
+                }
+                val entryId = UUID.randomUUID().toString()
+                entries[entryId] = body
+                result.put("id", entryId).put("discardedOldest", removed)
+            }
+            "list" -> result.put("entries", JSONArray(folders[key].orEmpty().entries.toList().asReversed().map {
+                JSONObject().put("id", it.key).put("preview", it.value.take(80))
+            }))
+            "read" -> result.put("body", folders[key]?.get(id) ?: throw AgentError("not_found", "No private scratch entry here."))
+            else -> throw AgentError("invalid_arguments", "Use save, list or read.")
+        }
+        return result
     }
 }
