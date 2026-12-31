@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.grokbot.xkmqvr"
     minSdk = 24
     targetSdk = 36
-    versionCode = 15
-    versionName = "15.0"
+    versionCode = 18
+    versionName = "18.0"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
